@@ -18,6 +18,18 @@ Extensão de Chrome e CLI sem dependências externas para automatizar o **seu Ch
 - **Travas de segurança:** lista de sites só de leitura (`protectedHosts`), `confirm`/`prompt` recusados por padrão, mascaramento de segredos em logs/respostas e restrição de pastas para capturas e uploads.
 - **Zero dependências externas:** não requer Playwright, Cypress, navegador embutido nem porta de depuração remota (`--remote-debugging-port`).
 
+### Em números (bancada local em macOS arm64 · Chrome 159 · Node 26)
+
+| Resultado | O que significa |
+|---:|---|
+| **61 de 61** | checagens aprovadas em bancada local com a aba em segundo plano |
+| **470 ms** | mediana para 8 ações + 1 print em um único `batch` (9 rodadas) |
+| **6,8 ms** | mediana para ler a árvore de elementos interativos (`tree interactive`) |
+| **0,52 px** | desvio máximo no centro de 3 alvos (incluindo botão `14×14 px`) |
+| **3 de 3** | recusa de cliques em elemento coberto (`element-obscured`) e acerto em botão em movimento (`250 ms`) |
+
+Detalhes completos em [Desempenho e comparação](#desempenho-e-comparação).
+
 ## Requisitos
 
 - **macOS**, **Windows** ou **Linux** com Google Chrome (ou Chromium no Linux).
@@ -130,6 +142,80 @@ node cli.cjs silent-debugger off
 - A ponte (`bridge.cjs`) escuta somente em `127.0.0.1:3939`, exige header `Host` exato e valida `Origin` da extensão em `/poll` e `/reply`, mas **não usa senha**: qualquer processo local na sua máquina pode enviar comandos. Não deixe a ponte rodando em máquina compartilhada.
 - Como a automação opera com a sua sessão autenticada do Chrome, use dados fictícios em ambientes de teste e cadastre produção em `protected-hosts`.
 - O comando `upload` recusa diretórios ocultos e arquivos com nomes de segredo (`.env`, `.pem`, `.key`, `id_rsa`, `credentials`, `token`, etc.).
+
+## Desempenho e comparação
+
+### Bancada local e tempos medidos
+
+Medidos localmente em **macOS arm64**, **Google Chrome for Testing 159** e **Node.js 26.13.0**, com a aba do Ghostab operando em segundo plano (`active: false`):
+
+| Operação (9 rodadas) | Mediana | Mínimo | Máximo |
+|---|---:|---:|---:|
+| `batch` com 8 ações + 1 print | **470,2 ms** | 433,7 ms | 478,8 ms |
+| Árvore interativa (`tree interactive`) | **6,8 ms** | 6,1 ms | 19,6 ms |
+| Busca por texto sem acento (`find`) | **6,0 ms** | 5,4 ms | 11,7 ms |
+| Captura de tela (`screenshot`, aguardando quadro estável) | **140,1 ms** | 133,6 ms | 165,8 ms |
+
+| Suíte local | O que valida | Resultado |
+|---|---|---:|
+| Precisão (3 rodadas) | centro em 3 alvos (incl. `14×14 px`, desvio máx. `0,52 px`), busca sem acento, botão coberto recusado (`3/3`), botão deslizando por `250 ms` acertado (`3/3`), formulário (`input`, `select`, `checkbox`) | **27 / 27** |
+| Comandos gerais | `ping`, `open`, `tabs`, `groups`, `navigate`, `back`, `forward`, `upload`, `scroll`, `screenshot`, `zoom`, `screenshot-full`, `wait-for-network`, `console`, `network`, `detach`, `close` | **16 / 16** |
+| Segurança e travas | mascaramento de `access_token`/`Bearer` em `response-body`, `alert` aceito, `confirm`/`prompt` recusados por padrão, bloqueio de `.env` no `upload`, bloqueio de pasta proibida no `screenshot`, bloqueio `host-protected` | **7 / 7** |
+| Visual e gravação | preferências de aparência e gravação de GIF (`GIF89a`) via `record-start`/`record-stop` | **2 / 2** |
+| Benchmark de lote | 9 rodadas consecutivas de 8 ações + 1 print em uma ida e volta | **9 / 9** |
+| **Total** | | **61 / 61** |
+
+### Ghostab x Claude in Chrome
+
+| Critério | Ghostab | Claude in Chrome | Destaque |
+|---|---|---|:---:|
+| Execução em lote (8 ações + print) | mediana **470 ms** em uma ida e volta (`batch`) | suporta lote por referência de elemento | **Ghostab** |
+| Árvore de elementos interativos | mediana **6,8 ms** com `ref_N` reutilizável | suportado (`read_page`) | **Ghostab** |
+| Busca de elementos (`find`) | palavras-chave normalizadas sem acento (**6,0 ms**) | busca semântica em linguagem natural | Depende do uso |
+| Botão coberto por overlay/painel | recusa com `element-obscured` indicando o bloqueador (**3/3**) | não verifica sobreposição antes do clique | **Ghostab** |
+| Botão em movimento (`250 ms`) | aguarda estabilizar antes de clicar (**3/3**) | não aguarda estabilização da animação | **Ghostab** |
+| Diálogos `alert`, `confirm` e `prompt` | tratados automaticamente sem travar, com relato em `dialogs` | recomenda evitar pois podem travar a extensão | **Ghostab** |
+| Entrega de screenshots | grava em arquivo em disco (`$TMPDIR` / `GHOSTAB_DIRS`) | retorna diretamente na conversa | **Claude in Chrome** |
+| Recursos exclusivos | `protectedHosts`, `autoLoginHosts`, `screenshot-full`, Select do Ant Design, CLI multiplataforma independente | extensão oficial na Chrome Web Store, `upload_image`, `resize_window`, atalhos nativos | Depende do uso |
+| Instalação e manutenção | Node.js 18+, modo desenvolvedor e ponte local `127.0.0.1:3939` | instalação direta pela Chrome Web Store | **Claude in Chrome** |
+
+### Avaliação pelo Google Decision 1 (`gemini-decision-1`)
+
+As perguntas fechadas abaixo foram avaliadas pelo modelo **Google Decision 1** (`gemini-decision-1`) diretamente sobre os resultados medidos na bancada local acima e nas capacidades implementadas em cada extensão:
+
+#### Comparativo ferramenta por ferramenta
+
+| Pergunta | Resposta | Confiança |
+|---|---|---:|
+| Tem equivalente ao `navigate` do Claude in Chrome, com voltar e avançar? | Sim | 98% |
+| Tem equivalente ao `read_page`, com `ref` reutilizável e filtro de interativos? | Sim | 99% |
+| A busca `find` funciona com busca semântica como a do Claude in Chrome? | Não | 98% |
+| Cobre cliques (simples, duplo, triplo, direito), teclado, rolagem, hover e arrastar? | Sim | 99% |
+| Tem print, zoom por região, página inteira, GIF, JavaScript, console, rede e upload? | Sim | 98% |
+| Executa vários passos numa única ida e volta via lote (`batch`)? | Sim | 97% |
+| Entrega o print diretamente na conversa do mesmo jeito que o Claude in Chrome? | Não | 98% |
+| Tem recursos de segurança e controle que o Claude in Chrome não tem? | Sim | 99% |
+| Com o alvo coberto por um painel ou em movimento, o Ghostab é mais seguro e confiável? | Sim | 98% |
+| Em facilidade de instalação e manutenção para o usuário comum, o Claude in Chrome é melhor? | Sim | 98% |
+| Grau de equivalência funcional em relação ao Claude in Chrome | **Muito alta** | 55% *(Alta + Muito alta: 94%)* |
+
+#### Escolha por cenário
+
+| Cenário | Escolha | Confiança |
+|---|---|---:|
+| Automação e testes locais em equipe no Chrome do desenvolvedor (via CLI multiplataforma) | **Ghostab** | 93% |
+| Uso geral por qualquer pessoa no dia a dia, sem configurar Node.js ou modo desenvolvedor | **Claude in Chrome** | 98% |
+
+#### Precisão e maturidade operacional
+
+| Pergunta | Resposta | Confiança |
+|---|---|---:|
+| Os resultados medidos localmente sustentam o uso diário para testes automatizados de tela? | Sim | 93% |
+| Evita cliques errados quando o alvo está coberto ou em movimento? | Sim | 99% |
+| Gera evidências suficientes para auditar testes (print, zoom, GIF, console e rede com mascaramento)? | Sim | 98% |
+| Cobre conteúdo dentro de `iframe` e caixas nativas do sistema operacional? | Não | 99% |
+| Nível de precisão para automação de tela | **Alto** | 98% |
+| Grau de maturidade operacional | **Produção / Uso diário** | 89% *(Produção: 47% · Uso diário: 42%)* |
 
 ## Limites conhecidos
 
