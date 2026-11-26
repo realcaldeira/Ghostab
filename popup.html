@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Ghostab</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="panel">
+    <header class="top">
+      <div class="brand">
+        <img class="logo" src="icon.svg" alt="Ghostab" width="36" height="36">
+        <div class="brand-text">
+          <h1>Ghostab</h1>
+          <span class="subtitle">Automação no Chrome, em segundo plano · <strong id="version">v1.0.0</strong></span>
+        </div>
+      </div>
+      <div id="status-pill" class="pill waiting">
+        <span class="dot"></span>
+        <span id="status-text">Verificando...</span>
+      </div>
+    </header>
+
+    <section class="metrics">
+      <div class="metric">
+        <span class="metric-label">Abas Ghostab</span>
+        <strong id="tab-count" class="metric-value">0</strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label">Sessões CDP</span>
+        <strong id="cdp-count" class="metric-value accent-text">0</strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label">Ponte local</span>
+        <strong class="metric-value accent-cyan">:3939</strong>
+      </div>
+    </section>
+
+    <section class="actions">
+      <button id="btn-focus" class="btn primary" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="2"/>
+          <path d="M3 10h18"/>
+        </svg>
+        Abrir grupo Ghostab
+      </button>
+      <div class="actions-row">
+        <button id="btn-reconnect" class="btn secondary" type="button">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+            <path d="M3 3v5h5"/>
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+            <path d="M16 16h5v5"/>
+          </svg>
+          Reconectar ponte
+        </button>
+        <button id="btn-detach-cdp" class="btn danger" type="button" disabled>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="m15 9-6 6"/>
+            <path d="m9 9 6 6"/>
+          </svg>
+          Soltar CDP
+        </button>
+      </div>
+    </section>
+
+    <section class="section card editable">
+      <div class="section-header">
+        <span class="section-title">Aparência</span>
+        <button id="btn-reset" class="link-button" type="button">Restaurar padrão</button>
+      </div>
+      <div id="preview" class="preview" aria-hidden="true">
+        <div class="preview-glow"></div>
+        <div id="preview-tag" class="preview-tag">GHOSTAB trabalhando aqui</div>
+        <div class="preview-button">Salvar</div>
+        <div class="preview-ring"></div>
+        <svg class="preview-arrow" width="22" height="22" viewBox="0 0 18 18">
+          <path d="M2.2 1.6 L15.4 7.9 L9.5 9.8 L7.2 15.8 Z" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"/>
+        </svg>
+        <div class="preview-label">Clicando · Salvar</div>
+      </div>
+      <div class="field">
+        <span class="field-label">Cor do ponteiro e da borda</span>
+        <div class="swatch-row">
+          <div id="swatches" class="swatches"></div>
+          <label class="color-picker" title="Escolher outra cor">
+            <input id="setting-color" type="color" value="#c6613f">
+          </label>
+        </div>
+      </div>
+      <label class="field">
+        <span class="field-label">Texto do aviso</span>
+        <input id="setting-notice-text" class="text-input" type="text" maxlength="60" placeholder="GHOSTAB trabalhando aqui">
+      </label>
+    </section>
+
+    <section class="section card editable">
+      <div class="section-title">Preferências</div>
+      <label class="switch-row">
+        <span class="switch-text"><strong>Ponteiro</strong><small>Seta animada que mostra onde a ação acontece</small></span>
+        <input id="setting-cursor" class="switch" type="checkbox">
+      </label>
+      <label class="switch-row">
+        <span class="switch-text"><strong>Rótulo da ação</strong><small>"Clicando · Salvar" ao lado do ponteiro</small></span>
+        <input id="setting-labels" class="switch" type="checkbox">
+      </label>
+      <label class="switch-row">
+        <span class="switch-text"><strong>Aviso e borda</strong><small>Etiqueta no topo e brilho em volta da página</small></span>
+        <input id="setting-notice" class="switch" type="checkbox">
+      </label>
+      <label class="switch-row">
+        <span class="switch-text"><strong>Soltar a depuração parada</strong><small>Depois de 1 minuto sem comando</small></span>
+        <input id="setting-idle-detach" class="switch" type="checkbox">
+      </label>
+      <label class="field field-spaced">
+        <span class="field-label">Sites só de leitura (bloqueia cliques e digitação neles)</span>
+        <input id="setting-protected-hosts" class="text-input" type="text" maxlength="300" placeholder="*.empresa.com.br, app.exemplo.com">
+      </label>
+      <label class="field">
+        <span class="field-label">Login automático (clica em "Entrar" quando o Chrome já preencheu a senha)</span>
+        <input id="setting-auto-login-hosts" class="text-input" type="text" maxlength="300" placeholder="localhost, *.homologacao.exemplo.com">
+      </label>
+      <label class="field">
+        <span class="field-label">Atalhos, um por linha: Nome | URL</span>
+        <textarea id="setting-shortcuts" class="text-input text-area" rows="3" placeholder="App local | http://localhost:3000"></textarea>
+      </label>
+      <div class="hint">Para tirar a faixa "começou a depurar" do Chrome: <code>cli.cjs silent-debugger on</code></div>
+    </section>
+
+    <section class="section">
+      <div class="section-title">Atalhos no grupo Ghostab</div>
+      <div id="shortcuts" class="shortcuts"></div>
+    </section>
+
+    <section class="section">
+      <div class="section-header">
+        <span class="section-title">Atividade recente</span>
+        <span id="last-signal" class="section-meta">sem atividade</span>
+      </div>
+      <ul id="history-list" class="history">
+        <li class="history-empty">Nenhuma ação executada nesta sessão.</li>
+      </ul>
+    </section>
+
+    <footer id="footer-note" class="footer">
+      Pronta para testes em tela sem depuração remota externa.
+    </footer>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "Ghostab",
+  "version": "1.0.0",
+  "description": "Ghostab: automação do Chrome em abas próprias, em segundo plano, com ponteiro visual e CDP interno sem depuração remota externa.",
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "action": {
+    "default_title": "Ghostab",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqluRp22pCVD4zlUEWIE/W/LyQmpmxdKiK7dJIlNRyIe76ArOfULIm4WasmUjL8b2dp9JtmM4hjpMn2yYyzehOEmhm5vGiRod3zClQf2r2iQsvRy4Ex2uszu3uM+W1/JNZQ7KJ2KnpJ7cKvSXesintSMHXcNiX/FOPvS0byi1xoqdKecaprPpmCSXP72yvLKkvh0FEmztF8PN+EOICr/wa3F4KaKMEbIMM9DRsJKyMxTpGKx8wx22QLKCDPsYuMTIQNlY2Fthf5L7jKUaWRIEz1jADhdEROZmIUS7Lz9gYAXAasnd0WnK4gjKwoBXIlQMQlxTAMWYH9+sf1dKZOCKkwIDAQAB",
+  "permissions": ["tabs", "tabGroups", "scripting", "alarms", "debugger", "storage"],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "externally_connectable": {
+    "matches": ["http://127.0.0.1:3939/*"]
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["panel.html"],
+      "matches": ["http://127.0.0.1:3939/*"]
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}

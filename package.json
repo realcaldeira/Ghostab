@@ -1,0 +1,19 @@
+{
+  "name": "ghostab",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Extensão de Chrome para automação do navegador já aberto, em abas próprias e em segundo plano.",
+  "bin": {
+    "ghostab": "./cli.cjs"
+  },
+  "scripts": {
+    "start": "node cli.cjs start",
+    "status": "node cli.cjs status",
+    "help": "node cli.cjs help",
+    "reload": "node cli.cjs reload",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
