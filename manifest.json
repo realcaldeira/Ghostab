@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Ghostab",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Ghostab: automação do Chrome em abas próprias, em segundo plano, com ponteiro visual e CDP interno sem depuração remota externa.",
   "icons": {
     "16": "icon16.png",

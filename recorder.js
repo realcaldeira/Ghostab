@@ -1,5 +1,7 @@
 const recordingFrameLimit = 50;
 const recordingFrameWidth = 1280;
+// A ponte aceita respostas de até 25 MB, e em base64 o GIF fica um terço maior.
+const maxGifBytes = 18 * 1024 * 1024;
 const recordingMinDelayCs = 50;
 const recordingMaxDelayCs = 200;
 const recordingLastDelayCs = 250;
@@ -44,7 +46,12 @@ async function stopRecording(tabId) {
   const recording = recordings.get(tabId);
   recordings.delete(tabId);
   if (!recording.frames.length) return { error: "no-frames", tabId };
-  const gif = await encodeGif(recording.frames);
+  let scale = 1;
+  let gif = await encodeGif(recording.frames, scale);
+  while (gif.bytes.length > maxGifBytes) {
+    scale /= 2;
+    gif = await encodeGif(recording.frames, scale);
+  }
   return {
     ok: true,
     tabId,
@@ -194,10 +201,10 @@ function frameDelaysCs(frames) {
   });
 }
 
-async function encodeGif(frames) {
+async function encodeGif(frames, scale) {
   const firstBitmap = await createImageBitmap(new Blob([base64ToBytes(frames[0].data)], { type: "image/jpeg" }));
-  const width = firstBitmap.width;
-  const height = firstBitmap.height;
+  const width = Math.max(1, Math.round(firstBitmap.width * scale));
+  const height = Math.max(1, Math.round(firstBitmap.height * scale));
   firstBitmap.close();
   const canvas = new OffscreenCanvas(width, height);
   const context2d = canvas.getContext("2d", { willReadFrequently: true });

@@ -37,8 +37,23 @@ const keyAliases = {
   pgdn: "PageDown"
 };
 
-const modifierBits = { alt: 1, ctrl: 2, control: 2, meta: 4, cmd: 4, win: 4, windows: 4, shift: 8 };
+const modifierBits = { alt: 1, option: 1, opt: 1, command: 4, ctrl: 2, control: 2, meta: 4, cmd: 4, win: 4, windows: 4, shift: 8 };
+const shiftBit = modifierBits.shift;
+// Pelo CDP o Chrome não traduz atalhos de edição (no macOS, nenhum); o comando precisa ir junto da tecla.
+const editingCommands = { a: "selectAll", c: "copy", v: "paste", x: "cut", z: "undo" };
+// O teclado americano, do qual saem os códigos das teclas: o que shift faz com cada uma e o code e o keyCode da pontuação.
+const plainCharacters = "`1234567890-=[]\\;',./";
+const shiftedCharacters = "~!@#$%^&*()_+{}|:\"<>?";
+const punctuationKeys = {
+  "`": ["Backquote", 192], "-": ["Minus", 189], "=": ["Equal", 187], "[": ["BracketLeft", 219], "]": ["BracketRight", 221], "\\": ["Backslash", 220],
+  ";": ["Semicolon", 186], "'": ["Quote", 222], ",": ["Comma", 188], ".": ["Period", 190], "/": ["Slash", 191]
+};
 const mouseMoveWaitMs = 60;
+const dragMovesLimitMs = 5000;
+const humanTypingLimitMs = 12000;
+// O código que a tecla tem num teclado virtual, que entrega o texto pronto em vez de uma tecla por letra.
+const virtualKey = { key: "Unidentified", windowsVirtualKeyCode: 229 };
+const refusedHostMark = "ghostab-protected-host:";
 const consoleAllLimit = 500;
 const maxImageSide = 16000;
 const resizeTimeoutMs = 2500;
@@ -77,10 +92,17 @@ function recordConsole(session, item, severe) {
   if (severe) pushCapped(session.console, item);
 }
 
+const secretNames = "(?:(?:access|refresh|id|auth|session)[_-]?token|token|password|passwd|senha|(?:client[_-]?)?secret|api[_-]?key|authorization)";
+const secretJsonField = new RegExp('("' + secretNames + '"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"', "gi");
+const secretEscapedJsonField = new RegExp('(\\\\"' + secretNames + '\\\\"\\s*:\\s*)\\\\"(?:[^"\\\\]|\\\\\\\\(?:\\\\["\\\\]|[^"\\\\]))*\\\\"', "gi");
+const secretUrlParam = new RegExp("([?&#]" + secretNames + "=)[^&#\\s\"'\\\\]+", "gi");
+
 function maskSecrets(text) {
   return String(text || "")
-    .replace(/("(?:access_?token|refresh_?token|id_?token|password|senha|secret|authorization)"\s*:\s*)"[^"]*"/gi, '$1"(hidden)"')
-    .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, "$1(hidden)");
+    .replace(secretJsonField, '$1"(hidden)"')
+    .replace(secretEscapedJsonField, '$1\\"(hidden)\\"')
+    .replace(secretUrlParam, "$1(hidden)")
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, "$1(hidden)");
 }
 
 function cdpArgText(arg) {
@@ -98,14 +120,29 @@ function createEmptySession() {
     consoleAll: [],
     network: [],
     networkById: new Map(),
-    inFlight: new Set(),
+    inFlight: new Map(),
     lastNetworkActivity: Date.now(),
     lastUsedAt: Date.now(),
-    dialogs: [],
-    dialogPolicy: "dismiss",
-    dialogText: "",
-    attached: true
+    dialogs: []
   };
+}
+
+// O onDialog vale para uma aba só e até o comando seguinte nela, mesmo que a depuração seja solta no meio.
+const dialogPolicyByTab = new Map();
+
+function setDialogPolicy(tabId, message) {
+  if (message.onDialog === "accept") {
+    dialogPolicyByTab.set(tabId, { promptText: String(message.promptText || "") });
+  } else {
+    dialogPolicyByTab.delete(tabId);
+  }
+}
+
+// Muda a cada navegação da aba: um ponto medido na página anterior não pode ser clicado na seguinte.
+const navigationsByTab = new Map();
+
+function pageMark(tabId) {
+  return navigationsByTab.get(tabId) || 0;
 }
 
 function notifyCdpChange() {
@@ -122,12 +159,22 @@ function sendCdp(tabId, method, params) {
   return chrome.debugger.sendCommand({ tabId }, method, params || {});
 }
 
-async function ensureCdp(tabId) {
-  if (!chrome.debugger) throw new Error("debugger-unavailable");
+const attachingSessions = new Map();
+const detachingSessions = new Map();
+
+function ensureCdp(tabId) {
+  if (!chrome.debugger) return Promise.reject(new Error("debugger-unavailable"));
+  if (attachingSessions.has(tabId)) return attachingSessions.get(tabId);
   const existing = cdpSessions.get(tabId);
-  if (existing && existing.attached) {
-    return existing;
-  }
+  if (existing) return Promise.resolve(existing);
+  const attaching = attachCdp(tabId).finally(() => attachingSessions.delete(tabId));
+  attachingSessions.set(tabId, attaching);
+  return attaching;
+}
+
+async function attachCdp(tabId) {
+  // Anexar com uma soltura em curso daria "já anexado", e a sessão nova morreria quando ela terminasse.
+  await detachingSessions.get(tabId);
   try {
     await chrome.debugger.attach({ tabId }, cdpProtocolVersion);
   } catch (error) {
@@ -161,31 +208,37 @@ async function detachCdp(tabId) {
   const existed = cdpSessions.has(tabId);
   cdpSessions.delete(tabId);
   notifyCdpChange();
-  try {
-    await chrome.debugger.detach({ tabId });
-    return { detached: true, tabId };
-  } catch (error) {
-    return { detached: false, existed, tabId };
-  }
+  const detaching = chrome.debugger.detach({ tabId }).then(() => true, () => false);
+  detachingSessions.set(tabId, detaching);
+  const detached = await detaching;
+  if (detachingSessions.get(tabId) === detaching) detachingSessions.delete(tabId);
+  return detached ? { detached, tabId } : { detached, existed, tabId };
 }
 
-async function detachAllCdp() {
+// Pula as abas em que isBusy diz que há um comando em andamento: soltá-las o cortaria no meio.
+async function detachAllCdp(isBusy = () => false) {
   const ids = Array.from(cdpSessions.keys());
+  const busyTabs = [];
   let detachedCount = 0;
   for (const id of ids) {
+    if (isBusy(id)) {
+      busyTabs.push(id);
+      continue;
+    }
     const res = await detachCdp(id);
     if (res && res.detached) detachedCount += 1;
   }
   notifyCdpChange();
-  return { ok: true, detachedCount, total: ids.length };
+  return { ok: true, detachedCount, total: ids.length, ...(busyTabs.length ? { busyTabs } : {}) };
 }
 
-async function cdpWaitForNetworkIdle(tabId, idleMs, timeoutMs) {
+async function cdpWaitForNetworkIdle(tabId, idleMs, timeoutMs, context) {
   const session = await ensureCdp(tabId);
   const idleWindowMs = Math.max(200, Number(idleMs) || 500);
   const limit = Math.max(1000, Number(timeoutMs) || 12000);
   const start = Date.now();
   while (Date.now() - start < limit) {
+    stopIfExpired(context);
     const noneInFlight = session.inFlight.size === 0;
     const idleFor = Date.now() - session.lastNetworkActivity;
     if (noneInFlight && idleFor >= idleWindowMs) {
@@ -201,7 +254,7 @@ async function cdpWaitForNetworkIdle(tabId, idleMs, timeoutMs) {
   };
 }
 
-function cdpMoveMouse(tabId, x, y, button, modifiers) {
+function cdpMoveMouse(tabId, x, y, button, modifiers, limitMs = mouseMoveWaitMs) {
   const dispatch = sendCdp(tabId, "Input.dispatchMouseEvent", {
     type: "mouseMoved",
     x,
@@ -209,17 +262,20 @@ function cdpMoveMouse(tabId, x, y, button, modifiers) {
     button: button || "none",
     modifiers: modifiers || 0
   }).catch(() => {});
-  return Promise.race([dispatch, new Promise((resolve) => setTimeout(resolve, mouseMoveWaitMs))]);
+  return Promise.race([dispatch, new Promise((resolve) => setTimeout(resolve, limitMs))]);
 }
 
-async function cdpClick(tabId, x, y, options) {
+// Nas funções abaixo, guard é esperada antes de cada gesto e lança quando ele não pode mais ser dado (ver startActing).
+// Em cdpClick, isOnTarget diz se o alvo continua no ponto com o ponteiro já em cima dele; se não, nada é clicado.
+async function cdpClick(tabId, x, y, options, guard, isOnTarget = () => true) {
   await ensureCdp(tabId);
-  const config = options && typeof options === "object" ? options : { clickCount: options ? 2 : 1 };
-  const button = config.button === "right" ? "right" : "left";
-  const clickCount = Math.max(1, Math.min(3, Number(config.clickCount) || 1));
-  const modifiers = Number(config.modifiers) || 0;
+  const button = options.button === "right" ? "right" : "left";
+  const clickCount = Math.max(1, Math.min(3, Number(options.clickCount) || 1));
+  const modifiers = sumModifiers(options.modifiers);
   await cdpMoveMouse(tabId, x, y, "none", modifiers);
   for (let count = 1; count <= clickCount; count += 1) {
+    await guard();
+    if (count === 1 && !(await isOnTarget())) return { ok: false };
     await sendCdp(tabId, "Input.dispatchMouseEvent", {
       type: "mousePressed",
       x,
@@ -246,9 +302,10 @@ async function cdpHover(tabId, x, y) {
   return { ok: true, cdp: true, x, y };
 }
 
-async function cdpDrag(tabId, x1, y1, x2, y2) {
+async function cdpDrag(tabId, x1, y1, x2, y2, guard) {
   await ensureCdp(tabId);
   await cdpMoveMouse(tabId, x1, y1, "none", 0);
+  await guard();
   await sendCdp(tabId, "Input.dispatchMouseEvent", {
     type: "mousePressed",
     x: x1,
@@ -256,11 +313,15 @@ async function cdpDrag(tabId, x1, y1, x2, y2) {
     button: "left",
     clickCount: 1
   });
+  // O arraste começa quando a página trata um destes movimentos. Mandar os seguintes, ou soltar o botão, antes disso
+  // deixaria o arraste preso.
+  const deadline = Date.now() + dragMovesLimitMs;
   const steps = 10;
   for (let i = 1; i <= steps; i += 1) {
     const t = i / steps;
     const u = t < 0.5 ? 4 * t * t * t : 1 - ((-2 * t + 2) ** 3) / 2;
-    await cdpMoveMouse(tabId, Math.round(x1 + (x2 - x1) * u), Math.round(y1 + (y2 - y1) * u), "left", 0);
+    const limitMs = Math.max(mouseMoveWaitMs, deadline - Date.now());
+    await cdpMoveMouse(tabId, Math.round(x1 + (x2 - x1) * u), Math.round(y1 + (y2 - y1) * u), "left", 0, limitMs);
   }
   await sendCdp(tabId, "Input.dispatchMouseEvent", {
     type: "mouseReleased",
@@ -272,39 +333,80 @@ async function cdpDrag(tabId, x1, y1, x2, y2) {
   return { ok: true, cdp: true, x1, y1, x2, y2 };
 }
 
-async function cdpType(tabId, text, humanLike) {
+// As duas teclas em volta avisam a página que reage a keydown e keyup, como um filtro que procura a cada letra.
+async function insertText(tabId, text, guard) {
+  await guard();
+  await sendCdp(tabId, "Input.dispatchKeyEvent", { type: "rawKeyDown", ...virtualKey });
+  await sendCdp(tabId, "Input.insertText", { text });
+  await sendCdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...virtualKey });
+}
+
+async function cdpType(tabId, text, humanLike, guard) {
   await ensureCdp(tabId);
   const value = String(text ?? "");
   if (!humanLike || value.length <= 1) {
-    await sendCdp(tabId, "Input.insertText", { text: value });
+    await insertText(tabId, value, guard);
     return { ok: true, cdp: true, size: value.length };
   }
-  for (const ch of value) {
-    await sendCdp(tabId, "Input.insertText", { text: ch });
-    const pause = 25 + Math.floor(Math.random() * 35);
-    await new Promise((resolve) => setTimeout(resolve, pause));
+  const startedAt = Date.now();
+  const letters = Array.from(value);
+  for (const [index, letter] of letters.entries()) {
+    // Um texto longo não caberia no prazo do comando: o que passar deste tempo vai de uma vez.
+    if (Date.now() - startedAt >= humanTypingLimitMs) {
+      await insertText(tabId, letters.slice(index).join(""), guard);
+      break;
+    }
+    await insertText(tabId, letter, guard);
+    await new Promise((resolve) => setTimeout(resolve, 25 + Math.random() * 35));
   }
   return { ok: true, cdp: true, size: value.length, humanLike: true };
+}
+
+// O code e o keyCode da tecla que escreve o caractere: "?" sai da mesma que "/".
+function physicalKey(character) {
+  const plain = plainCharacters[shiftedCharacters.indexOf(character)] || character;
+  if (punctuationKeys[plain]) return punctuationKeys[plain];
+  const isLetter = /^[a-z]$/i.test(plain);
+  if (!isLetter && !/^[0-9]$/.test(plain)) return ["", 0];
+  return [(isLetter ? "Key" : "Digit") + plain.toUpperCase(), plain.toUpperCase().charCodeAt(0)];
+}
+
+function withShift(character) {
+  return shiftedCharacters[plainCharacters.indexOf(character)] || character.toUpperCase();
+}
+
+function describeKey(name, modifiers) {
+  if (cdpKeyMap[name]) return cdpKeyMap[name];
+  if (name.length !== 1) return { key: name, code: name, vk: 0, text: "" };
+  const character = modifiers & shiftBit ? withShift(name) : name;
+  const [code, vk] = physicalKey(name);
+  return { key: character, code, vk, text: character };
+}
+
+function editingCommandFor(name, modifiers) {
+  const withoutShift = modifiers & ~shiftBit;
+  if (withoutShift !== modifierBits.ctrl && withoutShift !== modifierBits.meta) return "";
+  const command = editingCommands[name.toLowerCase()] || "";
+  if (!(modifiers & shiftBit)) return command;
+  return command === "undo" ? "redo" : "";
 }
 
 async function cdpKey(tabId, key, modifiers) {
   await ensureCdp(tabId);
   const name = String(key || "Enter");
-  const info = cdpKeyMap[name] || {
-    key: name,
-    code: name.length === 1 ? "Key" + name.toUpperCase() : name,
-    vk: name.length === 1 ? name.toUpperCase().charCodeAt(0) : 0,
-    text: name.length === 1 ? name : ""
-  };
   const mods = Number(modifiers) || 0;
+  const info = describeKey(name, mods);
+  const typesText = Boolean(info.text) && (mods & ~shiftBit) === 0;
+  const command = editingCommandFor(name, mods);
   await sendCdp(tabId, "Input.dispatchKeyEvent", {
-    type: info.text && mods === 0 ? "keyDown" : "rawKeyDown",
+    type: typesText ? "keyDown" : "rawKeyDown",
     key: info.key,
     code: info.code,
     windowsVirtualKeyCode: info.vk,
     nativeVirtualKeyCode: info.vk,
     modifiers: mods,
-    text: mods === 0 ? info.text : ""
+    text: typesText ? info.text : "",
+    ...(command ? { commands: [command] } : {})
   });
   await sendCdp(tabId, "Input.dispatchKeyEvent", {
     type: "keyUp",
@@ -317,28 +419,61 @@ async function cdpKey(tabId, key, modifiers) {
   return { ok: true, cdp: true, key: info.key };
 }
 
-async function cdpKeys(tabId, text, repeat, modifiersExtras) {
-  const sequence = String(text || "Enter").split(/\s+/).filter(Boolean).map(parseKey);
+// Nos editores do macOS quem seleciona tudo é cmd+A; ctrl+A leva ao começo da linha.
+function cdpSelectAll(tabId) {
+  return cdpKey(tabId, "a", /mac/i.test(navigator.userAgent) ? modifierBits.meta : modifierBits.ctrl);
+}
+
+async function cdpKeys(tabId, text, repeat, modifiersExtras, guard) {
+  const names = String(text || "Enter").split(/\s+/).filter(Boolean);
+  const sequence = (names.length ? names : ["Space"]).map(parseKey);
   const times = Math.max(1, Math.min(100, Number(repeat) || 1));
   for (let pass = 0; pass < times; pass += 1) {
     for (const item of sequence) {
+      await guard();
       await cdpKey(tabId, item.name, item.modifiers | sumModifiers(modifiersExtras));
     }
   }
   return { ok: true, cdp: true, key: sequence.map((item) => item.name).join(" "), times };
 }
 
-async function cdpEvaluate(tabId, code) {
-  await ensureCdp(tabId);
-  const res = await sendCdp(tabId, "Runtime.evaluate", {
+// Com replMode o Chrome aceita await no topo, mas não espera uma Promise devolvida pela expressão.
+// A função async espera tanto Promise quanto objetos com then, como as Promises trocadas pelo zone.js.
+async function evaluateToValue(tabId, code) {
+  const evaluated = await sendCdp(tabId, "Runtime.evaluate", {
     expression: String(code || ""),
     awaitPromise: true,
-    returnByValue: true,
     replMode: true,
     userGesture: true
   });
+  const objectId = evaluated && evaluated.result && evaluated.result.objectId;
+  if (!objectId || evaluated.exceptionDetails) return evaluated;
+  try {
+    return await sendCdp(tabId, "Runtime.callFunctionOn", {
+      objectId,
+      functionDeclaration: "async function () { return this; }",
+      awaitPromise: true,
+      returnByValue: true
+    });
+  } finally {
+    sendCdp(tabId, "Runtime.releaseObject", { objectId }).catch(() => {});
+  }
+}
+
+// O Chrome segura o comando enquanto a aba navega e o entrega à página nova. A checagem do host vai junto com o
+// código porque, feita antes, ainda veria a página que está saindo.
+function codeUnlessProtected(code, protectedPattern) {
+  if (!protectedPattern) return code;
+  return "if (/" + protectedPattern + "/.test(location.hostname)) throw " + JSON.stringify(refusedHostMark) + " + location.hostname; " + code;
+}
+
+async function cdpEvaluate(tabId, code, protectedPattern) {
+  await ensureCdp(tabId);
+  const res = await evaluateToValue(tabId, codeUnlessProtected(code, protectedPattern));
   const detail = res && res.exceptionDetails;
   if (detail) {
+    const thrown = String((detail.exception && detail.exception.value) || "");
+    if (thrown.startsWith(refusedHostMark)) return { refusedHost: thrown.slice(refusedHostMark.length) };
     const message = (detail.exception && detail.exception.description) || detail.text || "js-error";
     return { error: "js-exception", message: maskSecrets(String(message)).slice(0, 2000) };
   }
@@ -357,7 +492,7 @@ async function cdpEvaluate(tabId, code) {
   }
 }
 
-async function cdpUpload(tabId, selector, files, ref) {
+async function cdpUpload(tabId, selector, files, ref, checkSite) {
   await ensureCdp(tabId);
   if (ref) {
     const found = await sendCdp(tabId, "Runtime.evaluate", {
@@ -368,7 +503,8 @@ async function cdpUpload(tabId, selector, files, ref) {
     await sendCdp(tabId, "DOM.setFileInputFiles", { objectId, files: files });
     return { ok: true, cdp: true, ref, files };
   }
-  const doc = await sendCdp(tabId, "DOM.getDocument", { depth: -1 });
+  const doc = await sendCdp(tabId, "DOM.getDocument", { depth: 0 });
+  checkSite(doc.root.documentURL);
   const target = await sendCdp(tabId, "DOM.querySelector", {
     nodeId: doc.root.nodeId,
     selector: selector || 'input[type="file"]'
@@ -437,16 +573,24 @@ async function cdpScreencastFrame(tabId, screencastParams, settle) {
   }
 }
 
+// Sem recorte, o Chrome mede a página sem contar o zoom do navegador: em 125% a imagem perdia a parte de baixo e a da direita.
+async function wholePageClip(tabId) {
+  const [{ cssContentSize }, zoom] = await Promise.all([sendCdp(tabId, "Page.getLayoutMetrics"), chrome.tabs.getZoom(tabId)]);
+  const { x, y, width, height } = cssContentSize;
+  return { x: x * zoom, y: y * zoom, width: width * zoom, height: height * zoom, scale: 1 };
+}
+
 async function captureNativeImage(tabId, fullPage) {
   if (!fullPage) {
     const frame = await cdpScreencastFrame(tabId).catch(() => "");
     if (frame) return { imageBase64: frame, format: "png" };
   }
+  const capture = async () => {
+    const area = fullPage ? { captureBeyondViewport: true, clip: await wholePageClip(tabId) } : {};
+    return sendCdp(tabId, "Page.captureScreenshot", { format: "png", ...area });
+  };
   const res = await Promise.race([
-    sendCdp(tabId, "Page.captureScreenshot", {
-      format: "png",
-      captureBeyondViewport: Boolean(fullPage)
-    }),
+    capture(),
     new Promise((resolve) => setTimeout(() => resolve(null), captureTimeoutMs))
   ]);
   return { imageBase64: res && res.data ? res.data : "", format: "png" };
@@ -563,18 +707,21 @@ async function cdpResponseBody(tabId, requestId) {
 
 if (typeof chrome !== "undefined" && chrome.debugger) {
   chrome.debugger.onEvent.addListener((source, method, params) => {
+    const navigatedPage = method === "Page.frameNavigated" && !(params && params.frame && params.frame.parentId);
+    if (navigatedPage) navigationsByTab.set(source.tabId, pageMark(source.tabId) + 1);
     const session = cdpSessions.get(source.tabId);
     if (!session) return;
     if (method === "Page.javascriptDialogOpening") {
       const type = String((params && params.type) || "alert");
-      const accept = type === "alert" || type === "beforeunload" || session.dialogPolicy === "accept";
+      const policy = dialogPolicyByTab.get(source.tabId);
+      const accept = type === "alert" || type === "beforeunload" || Boolean(policy);
       pushCapped(session.dialogs, {
         type,
         message: String((params && params.message) || "").slice(0, 500),
         handled: accept ? "accepted" : "dismissed",
         at: Date.now()
       }, 20);
-      sendCdp(source.tabId, "Page.handleJavaScriptDialog", { accept, promptText: session.dialogText || "" }).catch(() => {});
+      sendCdp(source.tabId, "Page.handleJavaScriptDialog", { accept, promptText: policy ? policy.promptText : "" }).catch(() => {});
       return;
     }
     if (method === "Page.screencastFrame") {
@@ -584,10 +731,10 @@ if (typeof chrome !== "undefined" && chrome.debugger) {
     }
     if (method === "Runtime.consoleAPICalled") {
       const type = String((params && params.type) || "log");
-      const text = ((params && params.args) || []).map(cdpArgText).join(" ").slice(0, 1200);
+      const text = ((params && params.args) || []).map(cdpArgText).join(" ");
       recordConsole(session, {
         type: type === "warning" ? "warn" : type,
-        text: maskSecrets(text),
+        text: maskSecrets(text).slice(0, 1200),
         at: new Date().toISOString()
       }, type === "error" || type === "warning" || type === "assert");
       return;
@@ -608,7 +755,7 @@ if (typeof chrome !== "undefined" && chrome.debugger) {
       recordConsole(session, {
         type: entry.level === "warning" ? "warn" : (severe ? "error" : String(entry.level || "info")),
         text: maskSecrets(String(entry.text || "")).slice(0, 1200),
-        url: entry.url || "",
+        url: maskSecrets(entry.url),
         at: new Date().toISOString()
       }, severe);
       return;
@@ -618,20 +765,36 @@ if (typeof chrome !== "undefined" && chrome.debugger) {
       const requestId = String((params && params.requestId) || "");
       const type = String((params && params.type) || "");
       if (!blockingResourceTypes.has(type)) return;
-      session.inFlight.add(requestId);
+      const redirectedItem = params.redirectResponse ? session.networkById.get(requestId) : null;
+      if (redirectedItem) {
+        redirectedItem.status = Number(params.redirectResponse.status) || 0;
+        redirectedItem.ok = true;
+      }
+      session.inFlight.set(requestId, String(params.loaderId || ""));
       session.lastNetworkActivity = Date.now();
       if (type !== "XHR" && type !== "Fetch" && type !== "Document") return;
       const item = {
         requestId,
         type: type.toLowerCase(),
         method: String(req.method || "GET").toUpperCase(),
-        url: String(req.url || ""),
+        url: maskSecrets(req.url),
         status: null,
         ok: null,
         at: new Date().toISOString()
       };
       session.networkById.set(requestId, item);
+      if (session.network.length >= cdpEventLimit) {
+        const oldest = session.network[0];
+        if (session.networkById.get(oldest.requestId) === oldest) session.networkById.delete(oldest.requestId);
+      }
       pushCapped(session.network, item);
+      return;
+    }
+    if (navigatedPage) {
+      // Pedidos da página anterior podem nunca avisar que terminaram e prenderiam a espera de rede.
+      for (const [requestId, loaderId] of Array.from(session.inFlight)) {
+        if (loaderId !== params.frame.loaderId) session.inFlight.delete(requestId);
+      }
       return;
     }
     if (method === "Network.responseReceived") {
@@ -672,6 +835,8 @@ if (typeof chrome !== "undefined" && chrome.debugger) {
 if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
     cdpSessions.delete(tabId);
+    dialogPolicyByTab.delete(tabId);
+    navigationsByTab.delete(tabId);
     notifyCdpChange();
   });
 }

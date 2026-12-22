@@ -189,6 +189,10 @@ function handleLinux(mode) {
         console.log("Aviso: o Chrome já está aberto sem a flag. Feche todas as janelas antes de abrir novamente para a faixa sumir.");
       }
       const child = spawn(chromeBinary, [silentFlag], { detached: true, stdio: "ignore" });
+      child.on("error", (error) => {
+        console.error("Não foi possível abrir " + chromeBinary + ": " + error.message);
+        process.exitCode = 1;
+      });
       child.unref();
       console.log("Abrindo Chrome com " + silentFlag + "...");
       return;

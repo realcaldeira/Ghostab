@@ -6,9 +6,11 @@ const path = require("path");
 const extensionId = "lbjkclgakgljpfekelbhigghaocpbhae";
 const bridgeOrigin = "http://127.0.0.1:3939";
 const extensionOrigin = "chrome-extension://" + extensionId;
-const smallBodyLimit = 65536;
+const resultBodyLimit = 65536;
+const commandBodyLimit = 2 * 1024 * 1024;
 const largeBodyLimit = 25 * 1024 * 1024;
 const longPollMs = 20000;
+const bridgeVersion = require("./package.json").version;
 
 function parseExtraDirs(rawValue, platform = process.platform) {
   const separator = platform === "win32" ? ";" : /[:;]/;
@@ -36,7 +38,8 @@ const allowedUploadDirs = [
   path.resolve(os.homedir(), "Downloads")
 ];
 const bridgePageActions = new Set(["ping", "reload"]);
-const secretFileName = /^\.env|\.(pem|key|pfx|p12|kdbx)$|^id_(rsa|ed25519)|(^|[._-])(creds?|credentials?|secrets?|tokens?)([._-]|$)/i;
+const extensionRoutes = new Set(["/poll", "/reply", "/pending"]);
+const secretFileName = /^\.env|\.(env|pem|key|pfx|p12|p8|ppk|jks|keystore|kdbx)$|^id_(rsa|dsa|ecdsa|ed25519)|(^|[\s._-])(creds?|credentials?|secrets?|tokens?|passwords?|senhas?)([\s._-]|$)/i;
 
 const bridgePageHtml = `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -109,7 +112,8 @@ const deadlineTimer = setTimeout(() => publish({ error: "timed-out" }), 15000);
 </html>`;
 
 let latest = { sequence: 0, body: null };
-let nextCommandId = 1;
+// Começa pelo relógio para não repetir ids: depois de reiniciar, uma resposta atrasada cairia em outro comando.
+let nextCommandId = Date.now();
 let lastExtensionContact = 0;
 let lastRefusal = null;
 const commandQueue = [];
@@ -147,18 +151,18 @@ function refuse(response, code, reason) {
 
 function readBody(request, limit) {
   return new Promise((resolve, reject) => {
-    const parts = [];
+    let parts = [];
     let size = 0;
     request.on("data", (part) => {
       size += part.length;
-      if (size > limit) {
-        reject(new Error("too-large"));
-        request.destroy();
-        return;
-      }
-      parts.push(part);
+      if (size > limit) parts = [];
+      else parts.push(part);
     });
-    request.on("end", () => resolve(Buffer.concat(parts).toString("utf8")));
+    request.on("end", () => {
+      // Recusar antes do fim do corpo fecharia a conexão com o cliente ainda escrevendo, e ele não leria a resposta.
+      if (size > limit) reject(new Error("body-too-large"));
+      else resolve(Buffer.concat(parts).toString("utf8"));
+    });
     request.on("error", reject);
   });
 }
@@ -172,9 +176,21 @@ function dispatchQueue() {
   while (commandQueue.length > 0 && waitingPollers.length > 0) {
     const poller = waitingPollers.shift();
     clearTimeout(poller.timer);
-    const item = commandQueue.shift();
-    sendJson(poller.response, 200, item, poller.cors);
+    sendJson(poller.response, 200, takeQueuedCommand(), poller.cors);
   }
+}
+
+function takeQueuedCommand() {
+  const { id, command, deadline } = commandQueue.shift();
+  return { id, command, limitMs: Math.max(0, deadline - Date.now()) };
+}
+
+function forgetCommand(id) {
+  const pending = pendingCommands.get(id);
+  if (pending) clearTimeout(pending.timer);
+  pendingCommands.delete(id);
+  const idx = commandQueue.findIndex((item) => item.id === id);
+  if (idx >= 0) commandQueue.splice(idx, 1);
 }
 
 function realPathOrNull(target) {
@@ -185,6 +201,15 @@ function realPathOrNull(target) {
   }
 }
 
+function isSymbolicLink(target) {
+  try {
+    return fs.lstatSync(target).isSymbolicLink();
+  } catch (error) {
+    return false;
+  }
+}
+
+// null quando o caminho passa por um link quebrado: gravar nele criaria o arquivo do outro lado, fora do que foi conferido.
 function resolveWithExistingAncestor(target) {
   const resolved = path.resolve(String(target || ""));
   const direct = realPathOrNull(resolved);
@@ -192,6 +217,7 @@ function resolveWithExistingAncestor(target) {
   const tail = [];
   let current = resolved;
   while (true) {
+    if (isSymbolicLink(current)) return null;
     const parent = path.dirname(current);
     tail.unshift(path.basename(current));
     if (parent === current) return resolved;
@@ -202,14 +228,15 @@ function resolveWithExistingAncestor(target) {
 }
 
 function isInsideDir(base, candidate) {
-  const realBase = realPathOrNull(base) || path.resolve(base);
+  const realBase = resolveWithExistingAncestor(base);
+  if (!realBase) return false;
   const rel = path.relative(realBase, candidate);
   return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
 function allowedImagePath(destination, dirs = allowedImageDirs) {
   const resolvedPath = resolveWithExistingAncestor(destination);
-  if (!/\.(png|jpe?g|gif)$/i.test(resolvedPath)) return null;
+  if (!resolvedPath || !/\.(png|jpe?g|gif)$/i.test(resolvedPath)) return null;
   const ok = dirs.some((base) => isInsideDir(base, resolvedPath));
   return ok ? resolvedPath : null;
 }
@@ -232,6 +259,19 @@ function validateUploadFiles(matchList, dirs = allowedUploadDirs) {
     validated.push(realFile);
   }
   return validated;
+}
+
+// Um action que não fosse texto passaria pelas travas de arquivo abaixo e a extensão ainda o entenderia.
+function hasAction(command) {
+  return Boolean(command) && typeof command.action === "string" && command.action !== "";
+}
+
+// Quanto a ponte espera pela extensão antes de desistir do comando.
+function commandTimeoutMs({ action, timeoutMs }) {
+  const isBatch = action === "batch";
+  const longestMs = isBatch ? 300000 : 60000;
+  const usualMs = isBatch ? 120000 : (action === "record-stop" ? 60000 : 25000);
+  return Math.min(longestMs, Math.max(2000, Number(timeoutMs) || usualMs));
 }
 
 function prepareCommandFiles(command) {
@@ -269,7 +309,7 @@ function storeResult(request, response) {
     refuse(response, 403);
     return;
   }
-  readBody(request, smallBodyLimit).then((text) => {
+  readBody(request, resultBodyLimit).then((text) => {
     let body;
     try {
       body = JSON.parse(text);
@@ -291,18 +331,19 @@ function handlePoll(request, response) {
   const cors = extensionCorsHeaders(request);
   lastExtensionContact = Date.now();
   if (commandQueue.length > 0) {
-    const item = commandQueue.shift();
-    sendJson(response, 200, item, cors);
+    sendJson(response, 200, takeQueuedCommand(), cors);
     return;
   }
+  // Com um reload à espera, a extensão pede respostas curtas para ver logo quando pode recarregar.
+  const wantedMs = Number(new URL(request.url, bridgeOrigin).searchParams.get("wait"));
   const entry = { response, cors, timer: null };
   entry.timer = setTimeout(() => {
     const idx = waitingPollers.indexOf(entry);
     if (idx >= 0) waitingPollers.splice(idx, 1);
     lastExtensionContact = Date.now();
     sendJson(response, 200, { noop: true }, cors);
-  }, longPollMs);
-  request.on("close", () => {
+  }, wantedMs > 0 ? Math.min(wantedMs, longPollMs) : longPollMs);
+  response.on("close", () => {
     const idx = waitingPollers.indexOf(entry);
     if (idx >= 0) waitingPollers.splice(idx, 1);
     clearTimeout(entry.timer);
@@ -330,8 +371,7 @@ function handleExtensionReply(request, response) {
     const id = Number(data && data.id);
     const pending = pendingCommands.get(id);
     if (pending) {
-      pendingCommands.delete(id);
-      clearTimeout(pending.timer);
+      forgetCommand(id);
       let output = saveImageFromOutput(data.response, pending.imagePath);
       if (output && Array.isArray(output.results)) {
         output = {
@@ -342,7 +382,7 @@ function handleExtensionReply(request, response) {
       sendJson(pending.response, 200, output || { error: "no-response" });
     }
     sendJson(response, 200, { ok: true }, cors);
-  }).catch(() => refuse(response, 400, "reply-body"));
+  }).catch((error) => refuse(response, error.message === "body-too-large" ? 413 : 400, "reply-body:" + error.message));
 }
 
 function handleCommand(request, response) {
@@ -355,7 +395,7 @@ function handleCommand(request, response) {
     refuse(response, 415);
     return;
   }
-  readBody(request, smallBodyLimit).then((text) => {
+  readBody(request, commandBodyLimit).then((text) => {
     let command;
     try {
       command = JSON.parse(text);
@@ -363,38 +403,63 @@ function handleCommand(request, response) {
       refuse(response, 400);
       return;
     }
-    if (!command || typeof command.action !== "string" || !command.action) {
+    if (!hasAction(command)) {
       sendJson(response, 400, { error: "action-required" });
       return;
     }
-    const isBatch = command.action === "batch";
-    const steps = isBatch && Array.isArray(command.steps) ? command.steps : [];
-    const preps = [command, ...steps].map((item) => (
-      item && typeof item === "object" ? prepareCommandFiles(item) : { error: "invalid-step" }
-    ));
-    const rejected = preps.find((prep) => prep.error);
-    if (rejected) {
-      sendJson(response, 400, { error: rejected.error });
+    const steps = command.action === "batch" && Array.isArray(command.steps) ? command.steps : [];
+    const preps = [command, ...steps].map((item) => (hasAction(item) ? prepareCommandFiles(item) : { error: "invalid-step" }));
+    const refused = preps.findIndex((prep) => prep.error);
+    if (refused >= 0) {
+      sendJson(response, 400, { error: preps[refused].error, ...(refused ? { step: refused } : {}) });
       return;
     }
     const imagePath = preps[0].imagePath;
     const stepImagePaths = preps.slice(1).map((prep) => prep.imagePath);
-    const maxTimeoutMs = isBatch ? 300000 : 60000;
-    const defaultTimeoutMs = isBatch ? 120000 : (command.action === "record-stop" ? 60000 : 25000);
-    const timeoutMs = Math.min(maxTimeoutMs, Math.max(2000, Number(command.timeoutMs) || defaultTimeoutMs));
+    const timeoutMs = commandTimeoutMs(command);
     const id = nextCommandId++;
     const timer = setTimeout(() => {
-      pendingCommands.delete(id);
-      const idx = commandQueue.findIndex((item) => item.id === id);
-      if (idx >= 0) commandQueue.splice(idx, 1);
+      forgetCommand(id);
       sendJson(response, 504, {
         error: isExtensionConnected() ? "timed-out" : "extension-disconnected"
       });
     }, timeoutMs);
     pendingCommands.set(id, { response, timer, imagePath, stepImagePaths });
-    commandQueue.push({ id, command });
+    commandQueue.push({ id, command, deadline: Date.now() + timeoutMs });
+    response.on("close", () => forgetCommand(id));
     dispatchQueue();
-  }).catch(() => refuse(response, 400));
+  }).catch((error) => {
+    if (error.message === "body-too-large") {
+      sendJson(response, 413, { error: "body-too-large", maxBytes: commandBodyLimit });
+      return;
+    }
+    refuse(response, 400);
+  });
+}
+
+function handlePending(request, response) {
+  const origin = request.headers.origin || "";
+  if (origin !== extensionOrigin) {
+    refuse(response, 403, "pending-origin:" + origin);
+    return;
+  }
+  const id = Number(new URL(request.url, bridgeOrigin).searchParams.get("id"));
+  sendJson(response, 200, { pending: pendingCommands.has(id) }, extensionCorsHeaders(request));
+}
+
+function handleShutdown(request, response) {
+  const type = request.headers["content-type"] || "";
+  if (request.headers.origin || !type.startsWith("application/json")) {
+    refuse(response, 403);
+    return;
+  }
+  request.resume();
+  response.on("finish", () => {
+    server.close();
+    server.closeAllConnections?.();
+    if (require.main === module) setTimeout(() => process.exit(0), 50);
+  });
+  sendJson(response, 200, { ok: true, stopped: true }, { connection: "close" });
 }
 
 const server = http.createServer((request, response) => {
@@ -404,7 +469,7 @@ const server = http.createServer((request, response) => {
     return;
   }
   const routePath = (request.url || "/").split("?")[0];
-  if (request.method === "OPTIONS" && (routePath === "/poll" || routePath === "/reply")) {
+  if (request.method === "OPTIONS" && extensionRoutes.has(routePath)) {
     if ((request.headers.origin || "") !== extensionOrigin) {
       refuse(response, 403, "options-origin");
       return;
@@ -416,6 +481,8 @@ const server = http.createServer((request, response) => {
   if (routePath === "/status") {
     sendJson(response, 200, {
       connected: isExtensionConnected(),
+      version: bridgeVersion,
+      pid: process.pid,
       lastContact: lastExtensionContact ? new Date(lastExtensionContact).toISOString() : null,
       waitingPollers: waitingPollers.length,
       pending: pendingCommands.size,
@@ -439,12 +506,28 @@ const server = http.createServer((request, response) => {
     handleExtensionReply(request, response);
     return;
   }
+  if (routePath === "/pending") {
+    if (request.method !== "POST") {
+      refuse(response, 405);
+      return;
+    }
+    handlePending(request, response);
+    return;
+  }
   if (routePath === "/command") {
     if (request.method !== "POST") {
       refuse(response, 405);
       return;
     }
     handleCommand(request, response);
+    return;
+  }
+  if (routePath === "/shutdown") {
+    if (request.method !== "POST") {
+      refuse(response, 405);
+      return;
+    }
+    handleShutdown(request, response);
     return;
   }
   if (routePath === "/result") {
@@ -489,5 +572,6 @@ module.exports = {
   allowedImagePath,
   validateUploadFiles,
   prepareCommandFiles,
+  commandTimeoutMs,
   server
 };
