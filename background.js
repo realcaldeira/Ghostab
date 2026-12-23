@@ -15,9 +15,17 @@ const defaultSettings = {
   shortcuts: ""
 };
 const hostListKeys = new Set(["protectedHosts", "autoLoginHosts"]);
+const maxHostListSize = 2000;
+// O que se digita uma vez e protege ou agiliza o uso: restaurar o padrão não apaga.
+const keptOnReset = ["protectedHosts", "autoLoginHosts", "shortcuts"];
+const validHostname = /^(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|\[[0-9a-f:.]+\])$/;
 const maxShortcuts = 8;
+const batchTimeoutMs = 120000;
 const idleDetachMs = 60000;
 const idleCheckMs = 15000;
+const laneGraceMs = 5000;
+const reloadPollMs = 250;
+const reloadPauseMs = 5000;
 let settings = { ...defaultSettings };
 let settingsReady = Promise.resolve();
 let bridgeLoopRunning = false;
@@ -80,11 +88,27 @@ function normalizeSetting(key, value) {
     return /^#[0-9a-f]{6}$/i.test(hex) ? { value: hex.toUpperCase() } : { error: "invalid-color" };
   }
   if (hostListKeys.has(key)) {
-    const hostList = text.toLowerCase().split(/[\s,;]+/).filter(Boolean).join(", ");
-    return hostList.length > 300 ? { error: "host-list-too-long" } : { value: hostList };
+    const typed = text.split(/[\s,;]+/).filter(Boolean);
+    const hosts = typed.map(hostFromPattern);
+    const invalidIndex = hosts.indexOf("");
+    if (invalidIndex >= 0) return { error: "invalid-host", value: typed[invalidIndex], hint: "use exemplo.com ou *.exemplo.com" };
+    const hostList = hosts.join(", ");
+    return hostList.length > maxHostListSize ? { error: "host-list-too-long", max: maxHostListSize } : { value: hostList };
   }
   if (key === "shortcuts") return normalizeShortcuts(text);
   return { value: text.slice(0, 60) || defaultSettings[key] };
+}
+
+// Aceita "https://app.exemplo.com:8080/caminho" e devolve só o host; com a URL inteira a regra nunca casaria.
+// Devolve vazio quando não sobra um host: uma regra que nunca casa daria uma falsa sensação de proteção.
+function hostFromPattern(pattern) {
+  const [, wildcard = "", rest] = pattern.trim().toLowerCase().match(/^(?:[a-z][a-z0-9+.-]*:\/+)?(?:[^@/]*@)?(\*\.)?(.*)$/);
+  try {
+    const hostname = new URL("http://" + rest).hostname.replace(/\.$/, "");
+    return validHostname.test(hostname) ? wildcard + hostname : "";
+  } catch (error) {
+    return "";
+  }
 }
 
 function parseShortcuts(text) {
@@ -104,17 +128,25 @@ function normalizeShortcuts(text) {
   return { value: items.map((item) => item.name + " | " + item.url).join("\n") };
 }
 
+// A lista como expressão regular, para valer igual aqui e dentro da página; vazia quando não há host nenhum.
+// "*.exemplo.com" inclui o próprio exemplo.com, e o ponto final que uma URL pode ter não muda o host.
+function hostListPattern(hostList) {
+  const hosts = String(hostList || "").split(",").map(hostFromPattern).filter(Boolean)
+    .map((host) => (host.startsWith("*.") ? "(?:.+\\.)?" : "") + host.replace("*.", "").replace(/[.[\]]/g, "\\$&"));
+  return hosts.length ? "^(?:" + hosts.join("|") + ")\\.?$" : "";
+}
+
 function urlMatchesHostList(url, hostList) {
-  let host = "";
+  const pattern = hostListPattern(hostList);
   try {
-    host = new URL(url).hostname.toLowerCase();
+    return Boolean(pattern) && new RegExp(pattern).test(new URL(url).hostname);
   } catch (error) {
     return false;
   }
-  const patterns = String(hostList || "").split(",").map((pattern) => pattern.trim()).filter(Boolean);
-  return patterns.some((pattern) => (
-    pattern.startsWith("*.") ? host === pattern.slice(2) || host.endsWith(pattern.slice(1)) : host === pattern
-  ));
+}
+
+function protectedHostsPattern() {
+  return hostListPattern(settings.protectedHosts);
 }
 
 function isProtectedUrl(url) {
@@ -127,14 +159,15 @@ function isAutoLoginUrl(url) {
 
 async function saveSetting(key, value) {
   if (key === "reset") {
-    await chrome.storage.local.set(defaultSettings);
-    settings = { ...defaultSettings };
+    const kept = Object.fromEntries(keptOnReset.map((name) => [name, settings[name]]));
+    settings = { ...defaultSettings, ...kept };
+    await chrome.storage.local.set(settings);
   } else {
     if (!Object.prototype.hasOwnProperty.call(defaultSettings, key)) {
       return { error: "unknown-setting", available: Object.keys(defaultSettings) };
     }
     const normalized = normalizeSetting(key, value);
-    if (normalized.error) return { error: normalized.error };
+    if (normalized.error) return normalized;
     await chrome.storage.local.set({ [key]: normalized.value });
     settings = { ...settings, [key]: normalized.value };
   }
@@ -159,7 +192,7 @@ async function detachIdleSessions() {
   const now = Date.now();
   for (const [tabId, session] of Array.from(cdpSessions.entries())) {
     const recording = typeof isRecording === "function" && isRecording(tabId);
-    if (recording || now - (session.lastUsedAt || 0) < idleDetachMs) continue;
+    if (recording || laneTails.has(tabId) || now - (session.lastUsedAt || 0) < idleDetachMs) continue;
     await detachCdp(tabId).catch(() => {});
   }
 }
@@ -168,13 +201,30 @@ setInterval(() => {
   detachIdleSessions().catch(() => {});
 }, idleCheckMs);
 
+// Sem usuário, senha nem parâmetros: qualquer um dos três pode ser um segredo.
+function describeUrl(url) {
+  try {
+    const { host, pathname } = new URL(url);
+    return host + pathname;
+  } catch (error) {
+    return "endereço inválido";
+  }
+}
+
+// Mostra Enter, Tab ou ctrl+a, e esconde o que digita um caractere: em sequência podem ser um PIN.
+function describeKeys(keys) {
+  return String(keys).split(/\s+/).map((key) => (/^(?:shift\+)?.$/iu.test(key) ? "•" : key)).join(" ");
+}
+
 function summarizeCommand(command) {
   if (!command) return "";
   if (Array.isArray(command.steps)) return command.steps.length + " passos";
-  if (command.url) return String(command.url).replace(/^https?:\/\//, "").slice(0, 42);
+  if (command.url) return describeUrl(command.url).slice(0, 42);
+  if (command.action === "type") return String(command.text ?? command.value ?? "").length + " caracteres";
   if (command.text) return String(command.text).slice(0, 42);
   if (command.option) return String(command.option).slice(0, 42);
-  if (command.key) return "tecla " + command.key;
+  if (command.action === "key" && command.key) return "tecla " + describeKeys(command.key);
+  if (command.key) return String(command.key);
   if (command.file) return String(command.file).split(/[\\/]/).pop().slice(0, 42);
   if (command.filter) return "filtro " + command.filter;
   if (command.requestId) return "req " + command.requestId;
@@ -219,6 +269,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return false;
   }
   const handlePopup = async () => {
+    // Abrir o popup pode ter acordado a extensão agora, com as preferências ainda por ler.
+    await settingsReady;
     if (message.action === "popup-state") {
       return buildPopupState();
     }
@@ -241,7 +293,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message.action === "popup-open-shortcut") {
       const url = String(message.url || "");
       if (!/^https?:\/\//.test(url)) return { error: "invalid-url" };
-      return openInGroup(url, defaultGroupName, NaN, false, true);
+      return openInGroup(url, defaultGroupName, { focus: true });
     }
     return { error: "unknown-action" };
   };
@@ -256,7 +308,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, respond) => {
     respond({ error: "invalid-origin" });
     return;
   }
-  handle(message).finally(syncWorkingNotice).then(respond).catch((error) => {
+  settingsReady.then(() => handle(message)).finally(syncWorkingNotice).then(respond).catch((error) => {
     respond({ error: String(error && error.message ? error.message : error) });
   });
   return true;
@@ -316,28 +368,147 @@ async function syncOpenGroups() {
 }
 
 async function postReply(id, response) {
-  await fetch(`${bridgeOrigin}/reply`, {
+  const reply = await fetch(`${bridgeOrigin}/reply`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ id, response }),
     cache: "no-store"
   });
+  if (!reply.ok) throw new Error("reply-refused-" + reply.status);
 }
 
-async function handleWithTimeout(command) {
-  const longActions = { batch: 120000, "record-stop": 60000 };
-  const defaultMs = (command && longActions[command.action]) || 25000;
-  const limitMs = Math.max(2000, Number(command && command.timeoutMs) || defaultMs) - 500;
-  await settingsReady;
-  let timer;
-  const timeoutResult = new Promise((resolve) => {
-    timer = setTimeout(() => resolve({ error: "timed-out-in-extension" }), limitMs);
+function commandLimitMs(item) {
+  if (Number.isFinite(item.limitMs)) return item.limitMs;
+  const longActions = { batch: batchTimeoutMs, "record-stop": 60000 };
+  return Math.max(2000, Number(item.command.timeoutMs) || longActions[item.command.action] || 25000);
+}
+
+// Um comando por vez em cada aba; abas diferentes andam em paralelo.
+const laneTails = new Map();
+
+// turn resolve quando quem já estava na fila da aba termina; leave passa a vez ao próximo.
+function enterLane(tabId) {
+  const turn = laneTails.get(tabId);
+  let leave;
+  const left = new Promise((resolve) => { leave = resolve; });
+  const tail = Promise.all([turn, left]).then(() => {
+    if (laneTails.get(tabId) === tail) laneTails.delete(tabId);
   });
+  laneTails.set(tabId, tail);
+  return { turn, leave };
+}
+
+// As abas em que o comando vai agir. Fixa no comando a que ele não indicou: o grupo pode trocar de aba ativa na espera.
+async function tabsUsedBy(command) {
+  const steps = command.action === "batch" && Array.isArray(command.steps) ? command.steps.filter(Boolean) : [];
+  const firstStep = steps.find((step) => !tablessActions.has(step.action));
+  const tab = await targetTab(firstStep ? { groupName: command.groupName, tabId: command.tabId, ...firstStep } : command);
+  if (tab && !(Number(command.tabId) > 0)) command.tabId = tab.id;
+  const tabIds = [command, tab && { tabId: tab.id }, ...steps].map((user) => Number(user && user.tabId));
+  return Array.from(new Set(tabIds.filter((tabId) => Number.isInteger(tabId) && tabId > 0)));
+}
+
+// O cliente pode desistir (Ctrl+C) enquanto o comando espera; a ponte sabe se alguém ainda aguarda a resposta.
+async function isStillPending(id) {
   try {
-    return await Promise.race([handle(command), timeoutResult]);
-  } finally {
-    clearTimeout(timer);
+    const response = await fetch(`${bridgeOrigin}/pending?id=${id}`, { method: "POST", cache: "no-store" });
+    return response.ok ? (await response.json()).pending === true : true;
+  } catch (error) {
+    return false;
   }
+}
+
+async function runInTurn({ id, command }, deadline) {
+  const ownTabIds = await tabsUsedBy(command);
+  const lanes = ownTabIds.map(enterLane);
+  const leaveLanes = () => lanes.forEach((lane) => lane.leave());
+  const context = {
+    deadline,
+    expired: false,
+    started: false,
+    progress: {},
+    isWanted: () => isStillPending(id),
+    holdTab: (tabId) => {
+      ownTabIds.push(tabId);
+      lanes.push(enterLane(tabId));
+    },
+    isBusyElsewhere: (tabId) => laneTails.has(tabId) && !ownTabIds.includes(tabId)
+  };
+  const start = async () => {
+    const turns = lanes.map((lane) => lane.turn).filter(Boolean);
+    await Promise.all(turns);
+    if (turns.length && !(await context.isWanted())) return { error: "client-gone", executed: false };
+    if (context.expired || Date.now() >= deadline) return { error: "timed-out-in-extension", executed: false };
+    context.started = true;
+    return handle(command, context);
+  };
+  let timer;
+  const expiry = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      context.expired = true;
+      // O que já começou ainda pode agir na aba: o próximo só entra quando ele parar, ou depois desta folga.
+      setTimeout(leaveLanes, laneGraceMs);
+      resolve({ error: "timed-out-in-extension", ...(context.started ? context.progress : { executed: false }) });
+    }, Math.max(0, deadline - Date.now()));
+  });
+  const working = start().finally(() => {
+    clearTimeout(timer);
+    leaveLanes();
+  });
+  return Promise.race([working, expiry]);
+}
+
+function deadlineOf(item) {
+  return Date.now() + commandLimitMs(item) - 500;
+}
+
+async function answerCommand(item, output) {
+  recordHistory(item.command, output);
+  updateBadge();
+  syncWorkingNotice();
+  await postReply(item.id, output).catch(() => postReply(item.id, {
+    error: "reply-too-large-or-refused",
+    hint: "use um arquivo .jpg, scale menor ou screenshot sem página inteira"
+  })).catch(() => {});
+}
+
+// Os comandos que chegaram e ainda não foram respondidos, estejam ou não na fila de alguma aba.
+let activeCommands = 0;
+
+async function processCommand(item, deadline = deadlineOf(item)) {
+  activeCommands += 1;
+  try {
+    await settingsReady;
+    const output = await runInTurn(item, deadline).catch((error) => (
+      { error: String(error && error.message ? error.message : error) }
+    ));
+    await answerCommand(item, output);
+  } finally {
+    activeCommands -= 1;
+  }
+}
+
+// Recarregar derruba a extensão inteira. O reload espera os comandos em andamento, enquanto o laço segue atendendo os
+// outros, e só roda entre duas buscas: um comando entregue a quem está saindo se perderia.
+const waitingReloads = [];
+
+// Diz se a extensão está para sair do ar.
+async function settleReloads() {
+  let isLeaving = false;
+  for (const reload of waitingReloads.splice(0)) {
+    if (Date.now() >= reload.deadline) {
+      await answerCommand(reload.item, { error: "timed-out-in-extension", executed: false, busyTabs: Array.from(laneTails.keys()) });
+      continue;
+    }
+    if (!(await isStillPending(reload.item.id))) continue;
+    if (activeCommands > 0) {
+      waitingReloads.push(reload);
+      continue;
+    }
+    await processCommand(reload.item, reload.deadline);
+    isLeaving = true;
+  }
+  return isLeaving;
 }
 
 async function runBridgeLoop() {
@@ -346,11 +517,14 @@ async function runBridgeLoop() {
   let consecutiveFailures = 0;
   try {
     while (true) {
+      // O que chegar depois disso espera, na ponte, a extensão que vai entrar no lugar desta.
+      if (await settleReloads()) await sleep(reloadPauseMs);
       let item = null;
       try {
         const abortController = new AbortController();
         const pollTimer = setTimeout(() => abortController.abort(), 25000);
-        const response = await fetch(`${bridgeOrigin}/poll`, {
+        const wait = waitingReloads.length ? "?wait=" + reloadPollMs : "";
+        const response = await fetch(`${bridgeOrigin}/poll${wait}`, {
           method: "POST",
           cache: "no-store",
           signal: abortController.signal
@@ -379,18 +553,8 @@ async function runBridgeLoop() {
       if (!item || item.noop || !item.id || !item.command) {
         continue;
       }
-      let output;
-      try {
-        output = await handleWithTimeout(item.command);
-      } catch (error) {
-        output = { error: String(error && error.message ? error.message : error) };
-      }
-      recordHistory(item.command, output);
-      updateBadge();
-      syncWorkingNotice();
-      try {
-        await postReply(item.id, output);
-      } catch (error) {}
+      if (item.command.action === "reload") waitingReloads.push({ item, deadline: deadlineOf(item) });
+      else processCommand(item);
     }
   } finally {
     bridgeLoopRunning = false;

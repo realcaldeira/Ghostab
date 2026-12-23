@@ -201,7 +201,17 @@ async function send(message) {
 async function saveSetting(key, value) {
   const result = await send({ action: "popup-set-setting", key, value });
   if (result && result.settings) applySettings(result.settings);
-  notify(result && result.ok ? "Preferência salva." : "Não foi possível salvar a preferência.");
+  notify(result && result.ok ? "Preferência salva." : explainRefusal(result || {}));
+}
+
+function explainRefusal({ error, value, url, max } = {}) {
+  const reasons = {
+    "invalid-host": "Site inválido: " + value + ". Use exemplo.com ou *.exemplo.com.",
+    "host-list-too-long": "Lista longa demais: o limite é de " + max + " caracteres.",
+    "invalid-shortcut-url": "Endereço inválido: " + url + ". Use http:// ou https://.",
+    "too-many-shortcuts": "São no máximo " + max + " atalhos."
+  };
+  return (reasons[error] || "Não foi possível salvar a preferência.") + " Nada foi alterado.";
 }
 
 async function refresh() {

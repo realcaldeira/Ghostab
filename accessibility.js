@@ -23,6 +23,7 @@ const axRoleSynonyms = {
 const axDefaultDepth = 30;
 const axDefaultMaxChars = 50000;
 const axDefaultFindLimit = 20;
+const axReadAttempts = 3;
 
 function foldText(value) {
   return String(value || "")
@@ -45,17 +46,49 @@ function axProperties(node) {
   return properties;
 }
 
-function axRefs(session) {
-  if (!session.axRefs) session.axRefs = { byRef: new Map(), byNode: new Map(), next: 1 };
-  return session.axRefs;
+// Os refs vivem fora da sessão CDP para continuar valendo depois que a depuração ociosa é solta.
+const axRefsByTab = new Map();
+// A numeração nunca recomeça na mesma aba, nem quando o Chrome reinicia a extensão:
+// um ref antigo falha em vez de apontar para outro elemento.
+const nextRefByTab = new Map();
+const refCountersKey = "refCounters";
+const refCountersReady = loadRefCounters().catch(() => {});
+
+async function loadRefCounters() {
+  const stored = await chrome.storage.local.get({ [refCountersKey]: {} });
+  const openTabIds = new Set((await chrome.tabs.query({})).map((tab) => tab.id));
+  for (const [key, next] of Object.entries(stored[refCountersKey])) {
+    if (openTabIds.has(Number(key))) nextRefByTab.set(Number(key), next);
+  }
 }
 
-function refForNode(session, backendNodeId) {
-  const refs = axRefs(session);
+async function saveRefCounters(model) {
+  if (nextRefByTab.get(model.refs.tabId) === model.firstNewRef) return;
+  await chrome.storage.local.set({ [refCountersKey]: Object.fromEntries(nextRefByTab) }).catch(() => {});
+}
+
+function resetAxRefs(tabId, loaderId) {
+  const refs = { tabId, loaderId, byRef: new Map(), byNode: new Map() };
+  axRefsByTab.set(tabId, refs);
+  return refs;
+}
+
+async function currentAxRefs(tabId, session) {
+  const known = axRefsByTab.get(tabId);
+  if (known && session.axRefsChecked) return known;
+  const frames = await sendCdp(tabId, "Page.getFrameTree");
+  const loaderId = frames.frameTree.frame.loaderId;
+  session.axRefsChecked = true;
+  const latest = axRefsByTab.get(tabId);
+  return latest && latest.loaderId === loaderId ? latest : resetAxRefs(tabId, loaderId);
+}
+
+function refForNode(refs, backendNodeId) {
   const known = refs.byNode.get(backendNodeId);
   if (known) return known;
-  const ref = "ref_" + refs.next;
-  refs.next += 1;
+  const number = nextRefByTab.get(refs.tabId) || 1;
+  nextRefByTab.set(refs.tabId, number + 1);
+  const ref = "ref_" + number;
   refs.byNode.set(backendNodeId, ref);
   refs.byRef.set(ref, backendNodeId);
   return ref;
@@ -68,9 +101,11 @@ function snapshotAttribute(strings, attributes, wantedName) {
   return "";
 }
 
+const snapshotStyles = ["cursor", "position", "overflow-x", "overflow-y"];
+
 async function captureLayout(tabId) {
   const [snapshot, metrics] = await Promise.all([
-    sendCdp(tabId, "DOMSnapshot.captureSnapshot", { computedStyles: ["cursor"] }),
+    sendCdp(tabId, "DOMSnapshot.captureSnapshot", { computedStyles: snapshotStyles }),
     sendCdp(tabId, "Page.getLayoutMetrics")
   ]);
   const strings = snapshot.strings;
@@ -79,20 +114,38 @@ async function captureLayout(tabId) {
   const layout = documentSnapshot.layout;
   const layoutIndexByNode = new Map();
   layout.nodeIndex.forEach((nodeIndex, layoutIndex) => layoutIndexByNode.set(nodeIndex, layoutIndex));
-  const cursorOf = (nodeIndex) => {
+  const styleOf = (nodeIndex, name) => {
     const layoutIndex = layoutIndexByNode.get(nodeIndex);
     if (layoutIndex === undefined) return "";
-    const styleIndex = layout.styles[layoutIndex][0];
+    const styleIndex = layout.styles[layoutIndex][snapshotStyles.indexOf(name)];
     return styleIndex >= 0 ? strings[styleIndex] : "";
+  };
+  const boundsOf = (nodeIndex) => layout.bounds[layoutIndexByNode.get(nodeIndex)] || null;
+  // Um painel com rolagem esconde o que está fora dele. Não corta quem é fixed, nem quem é absolute em relação a uma caixa
+  // de fora do painel.
+  const isCutOff = (nodeIndex, x, y) => {
+    let position = styleOf(nodeIndex, "position");
+    for (let index = nodes.parentIndex[nodeIndex]; index >= 0 && position !== "fixed"; index = nodes.parentIndex[index]) {
+      const bounds = boundsOf(index);
+      const isPage = ["HTML", "BODY"].includes(strings[nodes.nodeName[index]]);
+      const isSkipped = position === "absolute" && styleOf(index, "position") === "static";
+      if (!bounds || isPage || isSkipped) continue;
+      const [left, top, width, height] = bounds;
+      const cutsX = styleOf(index, "overflow-x") !== "visible" && (x < left || x > left + width);
+      const cutsY = styleOf(index, "overflow-y") !== "visible" && (y < top || y > top + height);
+      if (cutsX || cutsY) return true;
+      position = styleOf(index, "position");
+    }
+    return false;
   };
   const byBackendNode = new Map();
   for (let index = 0; index < nodes.backendNodeId.length; index += 1) {
     if (nodes.nodeType[index] !== 1) continue;
-    const layoutIndex = layoutIndexByNode.get(index);
     const nodeName = strings[nodes.nodeName[index]];
     byBackendNode.set(nodes.backendNodeId[index], {
-      bounds: layoutIndex === undefined ? null : layout.bounds[layoutIndex],
-      pointer: cursorOf(index) === "pointer" && cursorOf(nodes.parentIndex[index]) !== "pointer",
+      nodeIndex: index,
+      bounds: boundsOf(index),
+      pointer: styleOf(index, "cursor") === "pointer" && styleOf(nodes.parentIndex[index], "cursor") !== "pointer",
       inputType: nodeName === "INPUT" ? snapshotAttribute(strings, nodes.attributes[index], "type").toLowerCase() : ""
     });
   }
@@ -100,6 +153,7 @@ async function captureLayout(tabId) {
   const deviceViewport = metrics.layoutViewport || viewport;
   return {
     byBackendNode,
+    isCutOff,
     scale: viewport.clientWidth ? deviceViewport.clientWidth / viewport.clientWidth : 1,
     scrollX: viewport.pageX,
     scrollY: viewport.pageY,
@@ -108,12 +162,23 @@ async function captureLayout(tabId) {
   };
 }
 
+// Se a página navega durante a leitura, árvore e refs seriam de documentos diferentes; lê de novo.
 async function buildAxModel(tabId) {
+  await refCountersReady;
+  for (let attempt = 0; attempt < axReadAttempts; attempt += 1) {
+    const model = await readAxModel(tabId);
+    if (axRefsByTab.get(tabId) === model.refs) return model;
+  }
+  throw new Error("page-navigating");
+}
+
+async function readAxModel(tabId) {
   const session = await ensureCdp(tabId);
   if (!session.axEnabled) {
     await sendCdp(tabId, "Accessibility.enable").catch(() => {});
     session.axEnabled = true;
   }
+  const refs = await currentAxRefs(tabId, session);
   const [axTree, layout] = await Promise.all([
     sendCdp(tabId, "Accessibility.getFullAXTree", {}),
     captureLayout(tabId)
@@ -125,7 +190,7 @@ async function buildAxModel(tabId) {
     if (node.backendDOMNodeId && !byBackendNode.has(node.backendDOMNodeId)) byBackendNode.set(node.backendDOMNodeId, node);
   }
   const root = nodes.find((node) => !node.parentId) || nodes[0];
-  return { session, byId, byBackendNode, root, layout };
+  return { refs, byId, byBackendNode, root, layout, firstNewRef: nextRefByTab.get(tabId) };
 }
 
 function descendantText(node, model, limit) {
@@ -198,9 +263,11 @@ function shouldPrintAxNode(info, interactiveOnly, parentName) {
 function centerInViewport(box, layout) {
   if (!box || !box.bounds) return {};
   const [left, top, width, height] = box.bounds;
-  const x = Math.round((left + width / 2) / layout.scale - layout.scrollX);
-  const y = Math.round((top + height / 2) / layout.scale - layout.scrollY);
-  return { x, y, inViewport: x >= 0 && y >= 0 && x <= layout.width && y <= layout.height };
+  const [pageX, pageY] = [left + width / 2, top + height / 2];
+  const x = Math.round(pageX / layout.scale - layout.scrollX);
+  const y = Math.round(pageY / layout.scale - layout.scrollY);
+  const isInWindow = x >= 0 && y >= 0 && x <= layout.width && y <= layout.height;
+  return { x, y, inViewport: isInWindow && !layout.isCutOff(box.nodeIndex, pageX, pageY) };
 }
 
 async function cdpAccessibilityTree(tabId, options) {
@@ -211,7 +278,7 @@ async function cdpAccessibilityTree(tabId, options) {
   const limit = Number(config.maxChars) || axDefaultMaxChars;
   let start = model.root;
   if (config.ref) {
-    const backendNodeId = axRefs(model.session).byRef.get(String(config.ref));
+    const backendNodeId = model.refs.byRef.get(String(config.ref));
     start = backendNodeId ? model.byBackendNode.get(backendNodeId) : null;
     if (!start) return { error: "ref-not-found" };
   }
@@ -226,7 +293,7 @@ async function cdpAccessibilityTree(tabId, options) {
     let nameForChildren = parentName;
     if (!node.ignored && shouldPrintAxNode(info, interactiveOnly, parentName)) {
       const isText = info.role === "StaticText";
-      const ref = !isText && node.backendDOMNodeId ? refForNode(model.session, node.backendDOMNodeId) : "";
+      const ref = !isText && node.backendDOMNodeId ? refForNode(model.refs, node.backendDOMNodeId) : "";
       const state = isText ? "" : describeAxState(node, info);
       const line = " ".repeat(depth) + (isText ? "text" : info.role)
         + (info.name ? ' "' + info.name.replace(/"/g, '\\"') + '"' : "")
@@ -245,6 +312,7 @@ async function cdpAccessibilityTree(tabId, options) {
     for (const childId of node.childIds || []) walk(model.byId.get(childId), childDepth, nameForChildren);
   };
   walk(start, 0, "");
+  await saveRefCounters(model);
   return {
     viewport: { innerWidth: model.layout.width, innerHeight: model.layout.height },
     lines: lines.length,
@@ -268,8 +336,11 @@ function findTargetNode(node, model) {
 
 async function cdpFindElements(tabId, query, limit) {
   const normalizedQuery = foldText(query);
-  const terms = normalizedQuery.split(" ").filter((term) => term.length > 1);
-  if (!terms.length) return { error: "query-required" };
+  const words = normalizedQuery.split(" ").filter(Boolean);
+  if (!words.length) return { error: "query-required" };
+  // Um caractere sozinho está em quase tudo; ao lado de outras palavras não conta, e sem elas só vale inteiro, como o "x" de fechar.
+  const longer = words.filter((word) => word.length > 1);
+  const terms = longer.length ? longer : words;
   const model = await buildAxModel(tabId);
   const bestByNode = new Map();
   for (const node of model.byId.values()) {
@@ -278,9 +349,10 @@ async function cdpFindElements(tabId, query, limit) {
     if (axSkippedRoles.has(info.role) || (!info.name && !info.interactive)) continue;
     const roleWords = [info.role.toLowerCase(), ...(axRoleSynonyms[info.role] || [])];
     const searchText = foldText(info.name + " " + (axValue(node.description) || ""));
+    const searchable = longer.length ? searchText : searchText.split(" ");
     let score = 0;
     for (const term of terms) {
-      if (searchText.includes(term)) score += 2;
+      if (searchable.includes(term)) score += 2;
       else if (roleWords.includes(term)) score += 1;
     }
     if (!score) continue;
@@ -303,36 +375,39 @@ async function cdpFindElements(tabId, query, limit) {
   }
   const ranked = Array.from(bestByNode.values()).sort((a, b) => b.score - a.score);
   const maxItems = Number(limit) || axDefaultFindLimit;
-  return {
-    total: ranked.length,
-    items: ranked.slice(0, maxItems).map((item) => {
-      const { backendNodeId, ...rest } = item;
-      return { ref: refForNode(model.session, backendNodeId), ...rest };
-    })
-  };
+  const items = ranked.slice(0, maxItems).map((item) => {
+    const { backendNodeId, ...rest } = item;
+    return { ref: refForNode(model.refs, backendNodeId), ...rest };
+  });
+  await saveRefCounters(model);
+  return { total: ranked.length, items };
 }
 
 async function cdpBindRef(tabId, ref) {
   const session = await ensureCdp(tabId);
-  const backendNodeId = axRefs(session).byRef.get(String(ref || ""));
+  const refs = await currentAxRefs(tabId, session);
+  const backendNodeId = refs.byRef.get(String(ref || ""));
   if (!backendNodeId) return false;
   const resolved = await sendCdp(tabId, "DOM.resolveNode", { backendNodeId }).catch(() => null);
   const objectId = resolved && resolved.object ? resolved.object.objectId : "";
   if (!objectId) return false;
-  await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", files: ["page.js"] });
+  await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", injectImmediately: true, files: ["page.js"] });
   const bound = await sendCdp(tabId, "Runtime.callFunctionOn", {
     objectId,
     functionDeclaration: "function (ref) { return window.__ghostabPage ? window.__ghostabPage.register(this, ref) : ''; }",
     arguments: [{ value: String(ref) }],
     returnByValue: true
   }).catch(() => null);
-  return Boolean(bound && bound.result && bound.result.value);
+  return axRefsByTab.get(tabId) === refs && Boolean(bound && bound.result && bound.result.value);
 }
 
 if (typeof chrome !== "undefined" && chrome.debugger) {
   chrome.debugger.onEvent.addListener((source, method, params) => {
     if (method !== "Page.frameNavigated" || (params && params.frame && params.frame.parentId)) return;
-    const session = cdpSessions.get(source.tabId);
-    if (session) session.axRefs = null;
+    resetAxRefs(source.tabId, params.frame.loaderId);
+  });
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    axRefsByTab.delete(tabId);
+    nextRefByTab.delete(tabId);
   });
 }

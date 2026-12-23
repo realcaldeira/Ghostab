@@ -4,7 +4,20 @@ const homeUrl = "http://localhost:3000";
 const createdTabs = new Set();
 const stabilityCheckMs = 40;
 const maxStabilityChecks = 8;
+const settleLimitMs = 1000;
+const focusLimitMs = 320;
+const pointerLeaveMs = 300;
+const pointerEnterMs = 100;
+const maxClickAttempts = 3;
+const maxPassMs = 200;
+const pendingPageLimitMs = 10000;
 const paintSettleLimitMs = 1500;
+const maxFixedWaitMs = 20000;
+const deadlineMarginMs = 250;
+const lateLoadMs = 2000;
+const closeLimitMs = 5000;
+const aliveLimitMs = 1000;
+const pageHelpersVersion = 4;
 
 function isTestGroup(title) {
   const text = String(title || "");
@@ -15,39 +28,116 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Erro que leva campos a mais para a resposta, além do código.
+function actionError(code, details) {
+  return Object.assign(new Error(code), { details });
+}
+
+function replyFor(error) {
+  return { error: String(error && error.message ? error.message : error), ...(error && error.details) };
+}
+
+function stopIfExpired(context) {
+  if (context && context.expired) throw new Error("timed-out-in-extension");
+}
+
+// Devolve uma função que executa uma tarefa por vez, na ordem de chegada.
+function createQueue() {
+  let last = Promise.resolve();
+  return (run) => {
+    const turn = last.then(run);
+    last = turn.catch(() => {});
+    return turn;
+  };
+}
+
 function hasCdp() {
   return typeof ensureCdp === "function" && typeof chrome !== "undefined" && Boolean(chrome.debugger);
 }
 
+function usesCdp(message) {
+  return hasCdp() && message.cdp !== false;
+}
+
+// Limite de uma espera interna. Vence antes do comando, para a resposta dizer o que faltou em vez de só estourar.
+function waitLimit(message, defaultMs) {
+  const wanted = Number(message.timeoutMs) || defaultMs;
+  const deadline = message.context && message.context.deadline;
+  return deadline ? Math.max(1, Math.min(wanted, deadline - Date.now() - deadlineMarginMs)) : wanted;
+}
+
 const actionsUsingRefs = new Set(["click", "hover", "fill", "type", "scroll", "form-input", "upload"]);
 
-async function bindRefIfNeeded(message, action) {
-  if (!message || !message.ref || !actionsUsingRefs.has(action) || typeof cdpBindRef !== "function") return null;
-  const tab = await resolveTab(message.tabId, message.groupName);
-  if (!tab) return { error: "no-tab" };
-  const bound = await cdpBindRef(tab.id, message.ref).catch(() => false);
-  return bound ? null : { error: "ref-not-found", ref: message.ref, tabId: tab.id };
+function refsIn(message, action) {
+  if (!message) return [];
+  if (action === "drag") return [message.origin, message.destination].map((spec) => spec && spec.ref).filter(Boolean);
+  return message.ref && actionsUsingRefs.has(action) ? [message.ref] : [];
+}
+
+async function bindRefs(message) {
+  if (typeof cdpBindRef !== "function") return;
+  for (const ref of refsIn(message, message.action)) {
+    const bound = await cdpBindRef(message.tabId, ref).catch(() => false);
+    if (!bound) throw actionError("ref-not-found", { ref, tabId: message.tabId });
+  }
 }
 
 const writeActions = new Set(["click", "type", "fill", "key", "select", "form-input", "upload", "drag", "js", "login"]);
 
-async function checkProtectedHost(message, action) {
-  if (!writeActions.has(action) || typeof isProtectedUrl !== "function") return null;
-  const tab = await resolveTab(message.tabId, message.groupName);
-  if (!tab || !isProtectedUrl(tab.url)) return null;
-  return {
-    error: "host-protected",
-    tabId: tab.id,
-    host: new URL(tab.url).hostname,
-    hint: "read-only host; see protectedHosts in settings"
-  };
+// As que leem a página ou agem nela.
+const pageActions = new Set([...writeActions, "hover", "scroll", "tree", "find", "text", "read", "toasts", "screenshot"]);
+
+function hostProtected(tabId, host) {
+  return actionError("host-protected", { tabId, host, hint: "read-only host; see protectedHosts in settings" });
 }
 
-function setDialogPolicy(message) {
-  const session = typeof cdpSessions !== "undefined" ? cdpSessions.get(Number(message && message.tabId)) : null;
-  if (!session) return;
-  session.dialogPolicy = message.onDialog === "accept" ? "accept" : "dismiss";
-  session.dialogText = String(message.promptText || "");
+function requireAllowedSite(action, tabId, url) {
+  const isRefused = writeActions.has(action) && typeof isProtectedUrl === "function" && isProtectedUrl(url);
+  if (isRefused) throw hostProtected(tabId, new URL(url).hostname);
+}
+
+// Roda em cada frame da aba: o endereço dele e o número, entre os iframes da página principal, do que o contém.
+function describeFrame() {
+  if (window === top) return null;
+  let outer = window;
+  while (outer.parent !== top) outer = outer.parent;
+  return { url: location.href, frameIndex: Array.from({ length: top.length }, (_, index) => top[index]).indexOf(outer) };
+}
+
+async function urlsInsideFrame(tabId, frameIndex) {
+  const frames = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    injectImmediately: true,
+    func: describeFrame
+  });
+  return frames.map(({ result }) => result).filter((frame) => frame && frame.frameIndex === frameIndex).map((frame) => frame.url);
+}
+
+// A aba pode ter navegado depois da primeira checagem. Por isso a página diz, junto com o alvo, em que site está
+// e em qual iframe a ação vai cair. Devolve o alvo sem esses dois campos.
+async function requireAllowedPlace({ action, tabId }, { site, frameIndex, ...place }) {
+  if (site) requireAllowedSite(action, tabId, site);
+  if (Number.isInteger(frameIndex) && writeActions.has(action)) {
+    for (const url of await urlsInsideFrame(tabId, frameIndex)) requireAllowedSite(action, tabId, url);
+  }
+  return place;
+}
+
+async function applyDialogPolicy(message) {
+  if (!hasCdp()) return;
+  setDialogPolicy(message.tabId, message);
+  // A sessão pode ter sido solta por ociosidade; sem reanexar aqui, ninguém responderia ao diálogo.
+  if (message.onDialog === "accept" && usesCdp(message)) await ensureCdp(message.tabId).catch(() => {});
+}
+
+// Ações que não agem sobre uma aba que já existe; os passos do batch passam um a um por handle.
+const tablessActions = new Set(["ping", "groups", "tabs", "show", "close-bridge", "detach-all", "settings", "reload", "batch"]);
+
+// open e close só usam a aba indicada: sem tabId, open cria a sua e close recusa.
+async function targetTab(message) {
+  if (tablessActions.has(message.action)) return null;
+  const onlyExplicit = message.action === "open" || message.action === "close";
+  return onlyExplicit ? getExistingTab(Number(message.tabId)) : resolveTab(message.tabId, message.groupName);
 }
 
 function dialogsSince(result, startedAt) {
@@ -56,15 +146,71 @@ function dialogsSince(result, startedAt) {
   return session.dialogs.filter((dialog) => dialog.at >= startedAt);
 }
 
-async function handle(message) {
-  const action = String((message && message.action) || "");
-  const refProblem = await bindRefIfNeeded(message, action);
-  if (refProblem) return refProblem;
-  const hostProblem = await checkProtectedHost(message, action);
-  if (hostProblem) return hostProblem;
-  const startedAt = Date.now();
-  setDialogPolicy(message);
+// Um tabId inválido não pode virar "a aba ativa do grupo": seria agir na aba errada.
+function requireValidTabId({ action, tabId }) {
+  if (tablessActions.has(action) || tabId === undefined || tabId === null) return;
+  if (Number.isInteger(Number(tabId)) && Number(tabId) > 0) return;
+  throw actionError("invalid-tab-id", { value: tabId, hint: "use o tabId numérico devolvido por open ou tabs" });
+}
+
+// Um download demorado também aparece como página a caminho, mas não troca a da aba: o endereço que passa do limite
+// fica aqui e não é esperado de novo.
+const lateUrlByTab = new Map();
+
+function isLeavingPage(tab) {
+  return Boolean(tab && tab.pendingUrl) && tab.pendingUrl !== lateUrlByTab.get(tab.id);
+}
+
+// Com outra página a caminho, a que está na tela é a que está de saída. Devolve a aba já na página nova.
+async function waitForPendingPage({ context }, tab) {
+  const deadline = Date.now() + pendingPageLimitMs;
+  let current = tab;
+  while (isLeavingPage(current)) {
+    stopIfExpired(context);
+    if (Date.now() >= deadline) lateUrlByTab.set(tab.id, current.pendingUrl);
+    await sleep(stabilityCheckMs);
+    current = await getExistingTab(tab.id);
+  }
+  if (!current || !current.pendingUrl) lateUrlByTab.delete(tab.id);
+  return current || tab;
+}
+
+// O Chrome segura um script comum até o HTML terminar de chegar, e há página em que ele nunca termina. Espera por isso até
+// lateLoadMs e diz se terminou; a partir daí os scripts rodam no que já chegou.
+const lateDocumentByTab = new Map();
+
+async function waitForDocument(tab) {
+  if (!tab || tab.status !== "loading") return true;
+  const openedAt = await runInTab(tab.id, () => performance.timeOrigin).catch(() => 0);
+  if (openedAt && lateDocumentByTab.get(tab.id) === openedAt) return false;
+  const arriving = chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => true }).then(() => true, () => true);
+  const hasArrived = await Promise.race([arriving, sleep(lateLoadMs)]);
+  if (!hasArrived) lateDocumentByTab.set(tab.id, openedAt);
+  return Boolean(hasArrived);
+}
+
+async function checkAndRun(message) {
+  requireValidTabId(message);
+  const target = await targetTab(message);
+  if (!target) return handleAction(message);
+  // Fixa a aba: o grupo pode trocar de aba ativa entre as checagens e a ação.
+  message.tabId = target.id;
+  // O onDialog do comando anterior acaba aqui, mesmo que este seja recusado logo abaixo.
+  if (hasCdp()) setDialogPolicy(target.id, {});
+  const usesPage = pageActions.has(message.action);
+  const tab = usesPage ? await waitForPendingPage(message, target) : target;
+  const hasArrived = usesPage ? await waitForDocument(tab) : true;
+  requireAllowedSite(message.action, tab.id, tab.url);
+  await bindRefs(message);
+  await applyDialogPolicy(message);
   const result = await handleAction(message);
+  return hasArrived ? result : { ...result, stillLoading: true };
+}
+
+async function handle(request, context) {
+  const action = String((request && request.action) || "");
+  const startedAt = Date.now();
+  const result = await checkAndRun({ ...request, action, context }).catch(replyFor);
   const dialogs = dialogsSince(result, startedAt);
   if (dialogs.length) result.dialogs = dialogs.map(({ type, message: text, handled }) => ({ type, message: text, handled }));
   const recorderLoaded = typeof isRecording === "function";
@@ -78,8 +224,8 @@ async function handle(message) {
 }
 
 async function handleAction(message) {
-  const action = String((message && message.action) || "");
-  if (message) delete message.focus;
+  const { action } = message;
+  delete message.focus;
   if (action === "ping") {
     return {
       ok: true,
@@ -114,15 +260,14 @@ async function handleAction(message) {
       return { error: "invalid-url" };
     }
     const name = String(message.groupName || defaultGroupName).slice(0, 40);
-    const result = await openInGroup(url, name, Number(message.tabId), message.cdp !== false, Boolean(message.focus));
-    if (!result.error && message.waitForLoad) {
-      await waitForTabLoad(result.tabId, Number(message.timeoutMs) || 15000, true);
-      if (message.autoLogin !== false) {
-        const login = await recoverLoginIfNeeded(result.tabId, url, Number(message.timeoutMs) || 15000);
-        if (login) result.autoLoginResult = login;
-      }
-    }
-    return result;
+    const result = await openInGroup(url, name, {
+      tabId: Number(message.tabId),
+      attach: usesCdp(message),
+      focus: Boolean(message.focus),
+      onCreate: (tabId) => claimCreatedTab(message, tabId)
+    });
+    if (result.error || !message.waitForLoad) return result;
+    return { ...result, ...(await waitForArrival(message, result.tabId, url)) };
   }
   if (action === "navigate") {
     return navigateTab(message);
@@ -131,7 +276,7 @@ async function handleAction(message) {
     return waitInTab(message);
   }
   if (action === "close") {
-    return closeTab(Number(message.tabId));
+    return closeTab(message);
   }
   if (action === "attach") {
     const tab = await resolveTab(message.tabId, message.groupName);
@@ -148,13 +293,13 @@ async function handleAction(message) {
   }
   if (action === "detach-all") {
     if (!hasCdp()) return { error: "cdp-unavailable" };
-    return detachAllCdp();
+    return detachAllCdp(message.context && message.context.isBusyElsewhere);
   }
   if (action === "wait-for-network") {
     const tab = await resolveTab(message.tabId, message.groupName);
     if (!tab) return { error: "no-tab" };
     if (!hasCdp()) return { error: "cdp-unavailable" };
-    const res = await cdpWaitForNetworkIdle(tab.id, message.idleMs, message.timeoutMs);
+    const res = await cdpWaitForNetworkIdle(tab.id, message.idleMs, waitLimit(message, 12000), message.context);
     return { tabId: tab.id, ...res };
   }
   if (action === "select") {
@@ -300,8 +445,7 @@ async function getExistingTab(tabId) {
 }
 
 async function resolveTab(tabId, groupName) {
-  const requestedId = Number(tabId);
-  if (Number.isInteger(requestedId) && requestedId > 0) return getExistingTab(requestedId);
+  if (tabId !== undefined && tabId !== null) return getExistingTab(Number(tabId));
   let group = groupName ? await findGroup(groupName, null) : await findGroup(defaultGroupName, null);
   if (!group && !groupName) {
     const all = await chrome.tabGroups.query({});
@@ -360,13 +504,67 @@ async function findOpenWindow() {
   return (isVisible || windows[0]).id;
 }
 
-async function tryCdp(message, run) {
-  if (!hasCdp() || message.cdp === false) return null;
+// Só cai para eventos sintéticos quando não dá para anexar o CDP. Se a ação falhar no meio, o erro sobe:
+// repetir por outro caminho clicaria ou digitaria duas vezes.
+async function tryCdp(message, tabId, run) {
+  if (!usesCdp(message)) return null;
   try {
-    return await run();
+    await ensureCdp(tabId);
   } catch (error) {
     return null;
   }
+  stopIfExpired(message.context);
+  return run();
+}
+
+// Anexa antes de medir: a faixa de depuração muda a altura da página, e só anexado dá para notar uma navegação no meio.
+// Devolve a guarda que precede cada gesto: ela lança se o prazo venceu ou se a página já não é a de message.page.
+// Pergunta ao navegador se há troca a caminho: o aviso de que a página trocou chega depois dela, e o gesto cairia na nova.
+async function startActing(message, tabId) {
+  const isAttached = usesCdp(message) && await ensureCdp(tabId).then(() => true, () => false);
+  if (isAttached) message.page = pageMark(tabId);
+  return async () => {
+    const tab = await getExistingTab(tabId);
+    stopIfExpired(message.context);
+    if (isLeavingPage(tab) || (isAttached && message.page !== pageMark(tabId))) throw actionError("page-navigated", { tabId });
+  };
+}
+
+// O caminho sem CDP: quem confere se a página ainda é a mesma é a própria função de page.js.
+async function actInPage(guard, tabId, name, ...args) {
+  await guard();
+  const { error, ...result } = (await callPage(tabId, name, ...args)) || { error: "no-response" };
+  if (error) throw actionError(error, { ...result, tabId });
+  return result;
+}
+
+// O que está no ponto com o ponteiro já em cima dele: a página pode ter aberto algo ali ou trocado o alvo por outra coisa.
+async function checkTarget(message, { x, y }) {
+  const { error, ...found } = (await callPage(message.tabId, "checkPoint", x, y)) || { error: "no-response" };
+  if (error) throw actionError(error, { tabId: message.tabId });
+  return requireAllowedPlace(message, found);
+}
+
+// Localiza o alvo e clica nele. Se ele saiu do ponto quando o ponteiro chegou, como a foto que um cartão cobre de botões,
+// procura de novo, já com a página nesse estado. Devolve o alvo com cdp dizendo se o clique foi por ali.
+async function locateAndClick(message, spec, label, options, guard) {
+  const { tabId } = message;
+  let cover = "";
+  let target = null;
+  for (let attempt = 1; attempt <= maxClickAttempts; attempt += 1) {
+    target = await locateReachable(message, spec, true, label);
+    if (!target || target.error) return target || { error: "click-failed" };
+    await waitForCursor(message, target.durationMs);
+    const isOnTarget = async () => {
+      const { isOnTarget: isThere, obscuredBy } = await checkTarget(message, target);
+      cover = obscuredBy;
+      return isThere;
+    };
+    const clicked = await tryCdp(message, tabId, () => cdpClick(tabId, target.x, target.y, options, guard, isOnTarget));
+    if (!clicked) await actInPage(guard, tabId, "syntheticClick", target.x, target.y, options);
+    if (!clicked || clicked.ok) return { cdp: Boolean(clicked), ...target };
+  }
+  return { error: "element-obscured", obscuredBy: cover, text: target.text, x: target.x, y: target.y };
 }
 
 async function waitForCursor(message, durationMs) {
@@ -375,12 +573,18 @@ async function waitForCursor(message, durationMs) {
 }
 
 function clickOptions(message) {
-  const isRightButton = message.button === "right";
   return {
-    button: isRightButton ? "right" : "left",
+    button: message.button === "right" ? "right" : "left",
     clickCount: message.tripleClick ? 3 : (message.doubleClick ? 2 : Number(message.clickCount) || 1),
-    modifiers: sumModifiers(message.modifierKeys)
+    modifiers: message.modifierKeys
   };
+}
+
+function isValidRegion(region) {
+  if (!Array.isArray(region) || region.length !== 4) return false;
+  if (region.some((value) => value === null || !Number.isFinite(Number(value)))) return false;
+  const [x0, y0, x1, y1] = region.map(Number);
+  return x0 >= 0 && y0 >= 0 && x1 > x0 && y1 > y0;
 }
 
 function screenshotOptions(message) {
@@ -401,56 +605,51 @@ async function focusIfRequested(tab, focus) {
   await chrome.windows.update(tab.windowId, { focused: true });
 }
 
-async function openInGroup(url, name, tabId, attachCdp, focus = false) {
+const inGroupingOrder = createQueue();
+
+// A aba criada passa a ser deste comando: usa o onDialog dele e segura os comandos de outros até ele terminar.
+function claimCreatedTab(message, tabId) {
+  if (hasCdp()) setDialogPolicy(tabId, message);
+  if (message.context && message.context.holdTab) message.context.holdTab(tabId);
+}
+
+async function createTab(url, windowId, focus) {
+  if (!windowId) {
+    const newWindow = await chrome.windows.create({ url: url, focused: focus, type: "normal" });
+    return (newWindow && newWindow.tabs && newWindow.tabs[0]) || null;
+  }
+  const tab = await chrome.tabs.create({ url: url, windowId: windowId, active: focus });
+  if (focus) await chrome.windows.update(windowId, { focused: true });
+  return tab;
+}
+
+async function openInGroup(url, name, { tabId, attach = false, focus = false, onCreate } = {}) {
+  const attachTo = (id) => (attach && hasCdp() ? ensureCdp(id).catch(() => {}) : null);
   const reused = await getExistingTab(tabId);
   if (reused) {
-    if (attachCdp && hasCdp()) {
-      await ensureCdp(reused.id).catch(() => {});
-    }
-    const updateProps = focus ? { url: url, active: true } : { url: url };
-    const tab = await chrome.tabs.update(reused.id, updateProps);
+    await attachTo(reused.id);
+    const tab = await chrome.tabs.update(reused.id, focus ? { url: url, active: true } : { url: url });
     if (focus) {
       await chrome.windows.update(tab.windowId, { focused: true });
     }
-    const groupId = await addToGroup(tab, name, await findGroup(name, tab.windowId));
+    const groupId = await inGroupingOrder(async () => addToGroup(tab, name, await findGroup(name, tab.windowId)));
     return { windowId: tab.windowId, tabId: tab.id, groupId, title: name, url, reused: true };
   }
-  const existingGroup = await findGroup(name, null);
-  const targetWindowId = existingGroup ? existingGroup.windowId : await findOpenWindow();
-  if (targetWindowId) {
-    const groupInWindow = existingGroup && existingGroup.windowId === targetWindowId
-      ? existingGroup
-      : await findGroup(name, targetWindowId);
-    const tab = await chrome.tabs.create({
-      url: url,
-      windowId: targetWindowId,
-      active: Boolean(focus)
-    });
+  // Procurar e criar o grupo precisa ser uma coisa só: duas aberturas ao mesmo tempo criariam dois grupos iguais.
+  const opened = await inGroupingOrder(async () => {
+    const existingGroup = await findGroup(name, null);
+    const windowId = existingGroup ? existingGroup.windowId : await findOpenWindow();
+    const tab = await createTab(url, windowId, focus);
+    if (!tab) return null;
     createdTabs.add(tab.id);
-    const groupId = await addToGroup(tab, name, groupInWindow);
-    if (attachCdp && hasCdp()) {
-      await ensureCdp(tab.id).catch(() => {});
-    }
-    if (focus) {
-      await chrome.windows.update(targetWindowId, { focused: true });
-    }
-    return { windowId: targetWindowId, tabId: tab.id, groupId, title: name, url, reused: false };
-  }
-  const newWindow = await chrome.windows.create({
-    url: url,
-    focused: Boolean(focus),
-    type: "normal"
+    if (onCreate) onCreate(tab.id);
+    const attaching = attachTo(tab.id);
+    return { tab, attaching, groupId: await addToGroup(tab, name, existingGroup) };
   });
-  const tab = newWindow && newWindow.tabs && newWindow.tabs[0] ? newWindow.tabs[0] : null;
-  if (!newWindow || !tab) {
-    return { error: "no-window" };
-  }
-  createdTabs.add(tab.id);
-  const groupId = await addToGroup(tab, name, null);
-  if (attachCdp && hasCdp()) {
-    await ensureCdp(tab.id).catch(() => {});
-  }
-  return { windowId: newWindow.id, tabId: tab.id, groupId, title: name, url, reused: false };
+  if (!opened) return { error: "no-window" };
+  await opened.attaching;
+  const { tab, groupId } = opened;
+  return { windowId: tab.windowId, tabId: tab.id, groupId, title: name, url, reused: false };
 }
 
 async function waitForTabLoad(tabId, timeoutMs, afterNavigation) {
@@ -476,7 +675,7 @@ async function navigateTab(message) {
   }
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
-  if (message.cdp !== false && hasCdp()) {
+  if (usesCdp(message)) {
     await ensureCdp(tab.id).catch(() => {});
   }
   const updateProps = message.focus ? { url: url, active: true } : { url: url };
@@ -484,37 +683,42 @@ async function navigateTab(message) {
   if (message.focus) {
     await chrome.windows.update(tab.windowId, { focused: true });
   }
-  let autoLoginResult = null;
-  if (message.waitForLoad !== false) {
-    await waitForTabLoad(tab.id, Number(message.timeoutMs) || 15000, true);
-    if (message.autoLogin !== false) {
-      autoLoginResult = await recoverLoginIfNeeded(tab.id, url, Number(message.timeoutMs) || 15000);
-    }
-  }
+  const arrival = message.waitForLoad !== false ? await waitForArrival(message, tab.id, url) : {};
   const updatedTab = await getExistingTab(tab.id);
-  const output = {
+  return {
     tabId: tab.id,
     windowId: tab.windowId,
     url: updatedTab ? updatedTab.url : url,
-    title: updatedTab ? updatedTab.title : ""
+    title: updatedTab ? updatedTab.title : "",
+    ...arrival
   };
-  if (autoLoginResult) output.autoLoginResult = autoLoginResult;
-  return output;
 }
 
-async function recoverLoginIfNeeded(tabId, targetUrl, timeoutMs) {
+async function waitForArrival(message, tabId, url) {
+  const loaded = await waitForTabLoad(tabId, waitLimit(message, 15000), true);
+  const autoLoginResult = message.autoLogin !== false ? await recoverLoginIfNeeded(message, tabId, url) : null;
+  return {
+    ...(loaded ? {} : { stillLoading: true }),
+    ...(autoLoginResult ? { autoLoginResult } : {})
+  };
+}
+
+async function recoverLoginIfNeeded(message, tabId, targetUrl) {
   if (/\/login\b/i.test(String(targetUrl || ""))) return null;
   if (typeof isAutoLoginUrl !== "function" || !isAutoLoginUrl(targetUrl)) return null;
   if (typeof isProtectedUrl === "function" && isProtectedUrl(targetUrl)) return null;
-  const settled = hasCdp() && await cdpWaitForNetworkIdle(tabId, 400, 6000).catch(() => null);
+  const { context } = message;
+  const settled = hasCdp() && await cdpWaitForNetworkIdle(tabId, 400, 6000, context).catch(() => null);
   if (!settled) await sleep(600);
-  const loginResult = await ensureLogin({ tabId, attempts: 2 });
+  const landed = await getExistingTab(tabId);
+  if (!landed || (typeof isProtectedUrl === "function" && isProtectedUrl(landed.url))) return null;
+  const loginResult = await ensureLogin({ action: "login", tabId, attempts: 2, context }).catch(replyFor);
   if (!loginResult || loginResult.alreadyLoggedIn) return null;
   if (!loginResult.ok) return { ok: false, error: loginResult.error || "login-not-completed", attempts: loginResult.attempts };
   const current = await getExistingTab(tabId);
   if (current && current.url !== targetUrl && /^https?:\/\//.test(targetUrl)) {
     await chrome.tabs.update(tabId, { url: targetUrl });
-    await waitForTabLoad(tabId, timeoutMs || 15000, true);
+    await waitForTabLoad(tabId, waitLimit(message, 15000), true);
   }
   return { ok: true, reloggedIn: true, attempts: loginResult.attempts };
 }
@@ -530,7 +734,30 @@ async function canCloseTab(tab) {
   }
 }
 
-async function closeTab(tabId) {
+const inClosingOrder = createQueue();
+
+// Com o depurador na aba, a pergunta de saída de um formulário não salvo é aceita; sem ele, a aba ficaria presa nela. Numa
+// página travada é o contrário: com ele, o Chrome esperaria para sempre que ela respondesse.
+async function prepareToClose(tabId) {
+  const answering = ensureCdp(tabId).then(() => sendCdp(tabId, "Runtime.evaluate", { expression: "1" }));
+  const isAlive = await Promise.race([answering.then(() => true, () => false), sleep(aliveLimitMs)]);
+  if (!isAlive) await detachCdp(tabId).catch(() => {});
+}
+
+// Contar as abas da janela e fechar é uma coisa só: dois fechamentos ao mesmo tempo fechariam a janela inteira. Devolve o
+// motivo de não ter fechado, se houver.
+function removeTab({ id, windowId }, withCdp) {
+  return inClosingOrder(async () => {
+    const windowTabs = await chrome.tabs.query({ windowId });
+    if (windowTabs.length <= 1) return "last-tab-in-window";
+    if (withCdp) await prepareToClose(id);
+    const isClosed = await Promise.race([chrome.tabs.remove(id).then(() => true), sleep(closeLimitMs)]);
+    return isClosed ? "" : "tab-not-closed";
+  });
+}
+
+async function closeTab(message) {
+  const tabId = Number(message.tabId);
   if (!Number.isInteger(tabId) || tabId <= 0) return { error: "invalid-tab" };
   const tab = await getExistingTab(tabId);
   if (!tab) {
@@ -538,247 +765,148 @@ async function closeTab(tabId) {
     return { closed: false, reason: "already-closed" };
   }
   if (!(await canCloseTab(tab))) return { error: "tab-not-created-by-bridge" };
-  const windowTabs = await chrome.tabs.query({ windowId: tab.windowId });
-  if (windowTabs.length <= 1) return { error: "last-tab-in-window" };
-  if (hasCdp()) {
-    await detachCdp(tabId).catch(() => {});
-  }
-  await chrome.tabs.remove(tabId);
+  const refusal = await removeTab(tab, usesCdp(message));
+  if (refusal) return { error: refusal, tabId };
   createdTabs.delete(tabId);
   return { closed: true, tabId };
 }
 
-async function runInTab(tabId, func, args, world) {
-  const results = await chrome.scripting.executeScript({
-    target: { tabId: tabId },
-    world: world || "MAIN",
-    func,
-    args: args || []
-  });
+// Roda na hora, mesmo com o HTML ainda chegando (ver waitForDocument).
+async function injectInTab(tabId, script) {
+  try {
+    return await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", injectImmediately: true, ...script });
+  } catch (error) {
+    throw /was removed/.test(error.message) ? actionError("page-navigated", { tabId }) : error;
+  }
+}
+
+async function runInTab(tabId, func, args = [], world = "MAIN") {
+  const results = await injectInTab(tabId, { world, func, args });
   return results && results[0] ? results[0].result : null;
 }
 
-async function showCursorLabel(tabId, prefix, typedText) {
-  await runInTab(
+// Chama uma função de page.js; só injeta o arquivo quando a página ainda não o tem, como depois de navegar.
+async function callPage(tabId, name, ...args) {
+  const call = () => runInTab(
     tabId,
-    (labelPrefix, text) => {
-      const active = document.activeElement;
-      const isPassword = Boolean(active && active.type === "password");
-      const preview = text ? (isPassword ? "•".repeat(Math.min(8, text.length)) : text.slice(0, 24)) : "";
-      document.dispatchEvent(new CustomEvent("ghostab-cursor-label", {
-        bubbles: true,
-        detail: { label: preview ? labelPrefix + " · " + preview : labelPrefix }
-      }));
+    (version, method, values) => {
+      const page = window.__ghostabPage;
+      if (!page || page.version !== version) return null;
+      try {
+        return { value: page[method](...values) };
+      } catch (error) {
+        return { value: { error: "page-error", message: String(error) } };
+      }
     },
-    [prefix, typedText || ""]
-  ).catch(() => {});
+    [pageHelpersVersion, name, JSON.parse(JSON.stringify(args))]
+  );
+  let answer = await call();
+  if (!answer) {
+    await injectInTab(tabId, { files: ["page.js"] });
+    answer = await call();
+  }
+  return answer ? answer.value : null;
 }
 
-async function locateAndAnimate(tabId, message, animateClick, actionLabel) {
-  if (typeof message.x === "number" && typeof message.y === "number") {
-    const x = message.x;
-    const y = message.y;
-    const info = await runInTab(
-      tabId,
-      (px, py, withClick, label) => {
-        document.dispatchEvent(new CustomEvent("ghostab-mouse", {
-          bubbles: true,
-          detail: { x: px, y: py, withClick, label }
-        }));
-        const host = document.getElementById("ghostab-cursor");
-        const durationMs = host && host.dataset.durationMs !== undefined ? Number(host.dataset.durationMs) : 280;
-        const originX = host && host.dataset.originX !== undefined ? Number(host.dataset.originX) : NaN;
-        const originY = host && host.dataset.originY !== undefined ? Number(host.dataset.originY) : NaN;
-        return { durationMs, originX, originY };
-      },
-      [x, y, Boolean(animateClick), actionLabel || ""]
-    ).catch(() => ({ durationMs: 280, originX: NaN, originY: NaN }));
-    return {
-      ok: true,
-      x: Math.round(x),
-      y: Math.round(y),
-      text: "",
-      tag: "",
-      durationMs: info && Number.isFinite(info.durationMs) ? info.durationMs : 280,
-      originX: info ? info.originX : NaN,
-      originY: info ? info.originY : NaN
-    };
-  }
-  const locateInPage = (rectSeen, acceptMoving) => runInTab(
-    tabId,
-    (selector, text, index, withClick, prefix, ref, previousRect, stillMovingIsFine) => {
-      const isVisible = (el) => {
-        const computedStyle = window.getComputedStyle(el);
-        if (computedStyle.display === "none" || computedStyle.visibility === "hidden" || computedStyle.opacity === "0") return false;
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      };
-      const clean = (s) => String(s || "").replace(/\s+/g, " ").trim();
-      const fold = (s) => clean(s).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
-      const interactiveSelector = 'a, button, input, select, textarea, summary, [role="button"], [role="link"], [role="option"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [tabindex]:not([tabindex="-1"])';
-      let matchList = [];
-      const byRef = ref && window.__ghostabPage ? window.__ghostabPage.byRef(ref) : null;
-      if (ref && !byRef) return { error: "ref-not-found" };
-      if (byRef) {
-        matchList = [byRef];
-      } else if (selector) {
-        matchList = Array.from(document.querySelectorAll(selector)).filter(isVisible);
-      } else if (text) {
-        const wanted = fold(text);
-        const candidates = Array.from(
-          document.querySelectorAll('button, a, [role="button"], [role="option"], [role="menuitem"], [role="tab"], input[type="submit"], input[type="button"], label, span, div, li, td, th, p, h1, h2, h3, h4')
-        ).filter(isVisible);
-        const ranked = [];
-        for (const candidate of candidates) {
-          const content = fold(candidate.innerText || candidate.value || candidate.getAttribute("aria-label") || candidate.getAttribute("title"));
-          if (!content || !content.includes(wanted)) continue;
-          const rect = candidate.getBoundingClientRect();
-          ranked.push({
-            el: candidate,
-            exact: content === wanted ? 1 : 0,
-            interactive: candidate.closest(interactiveSelector) ? 1 : 0,
-            inViewport: rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth ? 1 : 0,
-            area: rect.width * rect.height
-          });
-        }
-        ranked.sort((a, b) => (b.exact - a.exact) || (b.interactive - a.interactive) || (b.inViewport - a.inViewport) || (a.area - b.area));
-        matchList = ranked.map((item) => item.el);
-      }
-      if (!matchList.length) return { error: "element-not-found" };
-      const idx = Number.isInteger(index) && index >= 0 && index < matchList.length ? index : 0;
-      const el = matchList[idx];
-      const rectBefore = el.getBoundingClientRect();
-      const offscreen = rectBefore.top < 24 || rectBefore.bottom > window.innerHeight - 24 || rectBefore.left < 0 || rectBefore.right > window.innerWidth;
-      if (offscreen) {
-        el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-      }
-      const r = el.getBoundingClientRect();
-      const currentRect = [r.left, r.top, r.width, r.height];
-      const geometryProperties = ["transform", "translate", "scale", "rotate", "left", "top", "right", "bottom", "width", "height", "margin", "inset"];
-      const changesGeometry = (animation) => {
-        if (animation.playState !== "running") return false;
-        const firstKeyframe = animation.effect && animation.effect.getKeyframes ? animation.effect.getKeyframes()[0] : null;
-        const names = animation.transitionProperty ? [animation.transitionProperty] : Object.keys(firstKeyframe || {});
-        return names.some((name) => geometryProperties.some((property) => name.toLowerCase().startsWith(property)));
-      };
-      let animating = false;
-      for (let node = el; node && node.getAnimations && !animating; node = node.parentElement) {
-        animating = node.getAnimations().some(changesGeometry);
-      }
-      const settled = !animating && Array.isArray(previousRect) && currentRect.every((value, i) => Math.abs(value - previousRect[i]) < 1);
-      if (!settled && !stillMovingIsFine) return { settling: true, rect: currentRect };
-      if (r.width <= 0 || r.height <= 0) return { error: "element-not-visible" };
-      const elementName = clean(el.innerText || el.value || el.getAttribute("aria-label"));
-      const hitsTarget = (px, py) => {
-        const hit = document.elementFromPoint(px, py);
-        if (!hit) return false;
-        if (hit === el || el.contains(hit)) return true;
-        if (hit !== document.body && hit !== document.documentElement && hit.contains(el)) return true;
-        return Boolean(el.labels && Array.from(el.labels).some((labelEl) => labelEl === hit || labelEl.contains(hit)));
-      };
-      const probes = [[0.5, 0.5], [0.3, 0.5], [0.7, 0.5], [0.5, 0.3], [0.5, 0.7], [0.2, 0.2], [0.8, 0.8], [0.2, 0.8], [0.8, 0.2]];
-      let point = null;
-      for (const [fractionX, fractionY] of probes) {
-        const px = r.left + r.width * fractionX;
-        const py = r.top + r.height * fractionY;
-        if (px < 0 || py < 0 || px >= window.innerWidth || py >= window.innerHeight) continue;
-        if (hitsTarget(px, py)) {
-          point = { x: px, y: py };
-          break;
-        }
-      }
-      const centerX = Math.min(Math.max(r.left + r.width / 2, 0), window.innerWidth - 1);
-      const centerY = Math.min(Math.max(r.top + r.height / 2, 0), window.innerHeight - 1);
-      if (!point) {
-        const blocker = document.elementFromPoint(centerX, centerY);
-        const blockerText = blocker ? clean(blocker.innerText).slice(0, 40) : "";
-        const blockerClass = blocker && typeof blocker.className === "string" ? blocker.className.trim().split(/\s+/).slice(0, 2).join(".") : "";
-        const obscuredBy = blocker
-          ? blocker.tagName.toLowerCase() + (blocker.id ? "#" + blocker.id : "") + (blockerClass ? "." + blockerClass : "") + (blockerText ? ' "' + blockerText + '"' : "")
-          : "";
-        document.dispatchEvent(new CustomEvent("ghostab-mouse", {
-          bubbles: true,
-          detail: { x: centerX, y: centerY, withClick: false, label: "Bloqueado · " + (blockerText || elementName || el.tagName.toLowerCase()), tone: "warn" }
-        }));
-        return { error: "element-obscured", obscuredBy, text: elementName, x: Math.round(centerX), y: Math.round(centerY) };
-      }
-      const x = point.x;
-      const y = point.y;
-      const label = prefix && elementName ? prefix + " · " + elementName : (prefix || elementName);
-      document.dispatchEvent(new CustomEvent("ghostab-mouse", {
-        bubbles: true,
-        detail: { x, y, withClick, label }
-      }));
-      const host = document.getElementById("ghostab-cursor");
-      const durationMs = host && host.dataset.durationMs !== undefined ? Number(host.dataset.durationMs) : 280;
-      const originX = host && host.dataset.originX !== undefined ? Number(host.dataset.originX) : NaN;
-      const originY = host && host.dataset.originY !== undefined ? Number(host.dataset.originY) : NaN;
-      return {
-        ok: true,
-        x: Math.round(x),
-        y: Math.round(y),
-        text: elementName,
-        tag: el.tagName.toLowerCase(),
-        idx,
-        durationMs,
-        originX,
-        originY
-      };
-    },
-    [
-      message.selector || "",
-      message.text || "",
-      Number.isInteger(message.index) ? message.index : 0,
-      Boolean(animateClick),
-      actionLabel || "",
-      message.ref || "",
-      rectSeen,
-      acceptMoving
-    ]
-  );
-  let lastRect = null;
-  for (let check = 0; check < maxStabilityChecks; check += 1) {
-    const outcome = await locateInPage(lastRect, false);
+// Repete uma passada de page.js enquanto ela responder settling. Cada uma recebe o state da anterior e, em mayWait,
+// se ainda há tempo: limitMs, contado de novo a cada avanço (o alvo apareceu ou a lista rolou).
+async function callUntilSettled(message, name, request, limitMs, onPass = () => {}) {
+  let waitedMs = 0;
+  let state = {};
+  while (true) {
+    stopIfExpired(message.context);
+    const beganAt = Date.now();
+    const mayWait = waitedMs < limitMs;
+    onPass();
+    // A aba que troca de página no meio da passada derruba o script; a seguinte já roda na página nova.
+    const outcome = await callPage(message.tabId, name, { ...request, ...state, mayWait }).catch((error) => {
+      if (!mayWait) throw error;
+      return { settling: true };
+    });
     if (!outcome || !outcome.settling) return outcome;
-    lastRect = outcome.rect;
+    state = { ...state, ...outcome.state };
     await sleep(stabilityCheckMs);
+    await waitForDocument(await getExistingTab(message.tabId));
+    // A passada que ficou presa até a página seguinte carregar não gasta sozinha o tempo de esperar pelo alvo.
+    waitedMs = outcome.hasAdvanced ? 0 : waitedMs + Math.min(Date.now() - beganAt, maxPassMs);
   }
-  return locateInPage(lastRect, true);
+}
+
+// Espera o alvo aparecer e assentar. O comando anterior pode ter levado a outra página, e o alvo ser dela: a guarda
+// passa a valer para a página da última passada. A marca é lida antes: se a aba navegar durante a passada, a guarda nota.
+async function findTarget(message, name, spec) {
+  const markPage = () => {
+    if (hasCdp()) message.page = pageMark(message.tabId);
+  };
+  return callUntilSettled(message, name, spec, settleLimitMs, markPage);
+}
+
+// Acha o alvo, espera ele parar de se mover e devolve um ponto em que o clique acerta nele de fato.
+async function locateAndAnimate(message, spec, withClick, label, key = "target") {
+  if (typeof spec.x === "number" && typeof spec.y === "number") {
+    const mustBeVisible = withClick && key === "target";
+    const place = await callPage(message.tabId, "pointAt", spec.x, spec.y, { withClick, label, mustBeVisible }).catch(() => null);
+    const cursor = await requireAllowedPlace(message, place || { durationMs: 280 });
+    return { ...(cursor.error ? {} : { ok: true }), x: Math.round(spec.x), y: Math.round(spec.y), text: "", tag: "", ...cursor };
+  }
+  const { ref, selector, text, index, selectField, option } = spec;
+  const located = await findTarget(message, "locate", { ref, selector, text, index, selectField, option, withClick, label, key });
+  return located && requireAllowedPlace(message, located);
+}
+
+// Se o alvo está coberto, procura mais uma vez depois de tirar o ponteiro da página e levar até ele: o que cobre pode ser a
+// dica do elemento em que o ponteiro estava, e há botão que só funciona com o ponteiro na caixa dele.
+async function locateReachable(message, spec, withClick, label, key) {
+  const located = await locateAndAnimate(message, spec, withClick, label, key);
+  const isBlocked = located && ["element-obscured", "element-disabled"].includes(located.error) && Number.isInteger(located.x);
+  if (!isBlocked) return located;
+  const hasMoved = await tryCdp(message, message.tabId, async () => {
+    await cdpHover(message.tabId, -1, -1);
+    await sleep(pointerLeaveMs);
+    await cdpHover(message.tabId, located.x, located.y);
+    await sleep(pointerEnterMs);
+    return true;
+  });
+  return hasMoved ? locateAndAnimate(message, spec, withClick, label, key) : located;
 }
 
 async function waitInTab(message) {
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
-  const timeoutMs = Number(message.timeoutMs) || 12000;
   const text = message.text ? String(message.text) : "";
   const selector = message.selector ? String(message.selector) : "";
   if (message.ms) {
-    await sleep(Math.min(10000, Number(message.ms) || 0));
-    return { ok: true, tabId: tab.id };
+    const waitedMs = Math.max(0, Math.min(maxFixedWaitMs, Number(message.ms) || 0));
+    await sleep(waitedMs);
+    return { ok: true, tabId: tab.id, waitedMs };
   }
-  const start = Date.now();
-  await waitForTabLoad(tab.id, timeoutMs);
+  const limitMs = waitLimit(message, 12000);
   if (!text && !selector) {
+    const loaded = await waitForTabLoad(tab.id, limitMs);
     const current = await getExistingTab(tab.id);
-    return { ok: true, tabId: tab.id, url: current ? current.url : "" };
+    if (!current) return { error: "no-tab", tabId: tab.id };
+    return { ok: true, tabId: tab.id, url: current.url, ...(loaded ? {} : { stillLoading: true }) };
   }
-  while (Date.now() - start < timeoutMs) {
-    const isPresent = await runInTab(
-      tab.id,
-      (wantedText, wantedSelector) => {
-        if (wantedSelector && document.querySelector(wantedSelector)) return true;
-        if (wantedText && document.body && document.body.innerText.includes(wantedText)) return true;
-        return false;
-      },
-      [text, selector]
-    );
-    if (isPresent) {
-      const current = await getExistingTab(tab.id);
-      return { ok: true, tabId: tab.id, url: current ? current.url : "" };
+  const deadline = Date.now() + limitMs;
+  let lastProblem = "";
+  let foundAt = 0;
+  while (Date.now() < deadline) {
+    lastProblem = "";
+    // Uma navegação no meio da espera derruba o script injetado; é só tentar de novo na página nova.
+    const present = await callPage(tab.id, "isPresent", { text, selector }).catch(replyFor);
+    if (present && present.error) lastProblem = present.message || present.error;
+    const current = await getExistingTab(tab.id);
+    if (!current) return { error: "no-tab", tabId: tab.id };
+    // Com navegação pendente, o que está na tela ainda é a página que está saindo.
+    foundAt = present === true && !current.pendingUrl ? foundAt || Date.now() : 0;
+    const loaded = current.status === "complete";
+    // Uma imagem que nunca chega não pode segurar a espera por um texto que já apareceu.
+    if (foundAt && (loaded || Date.now() - foundAt >= lateLoadMs)) {
+      return { ok: true, tabId: tab.id, url: current.url, ...(loaded ? {} : { stillLoading: true }) };
     }
     await sleep(100);
   }
-  return { ok: false, error: "timeout", tabId: tab.id };
+  return { ok: false, error: "timeout", tabId: tab.id, ...(lastProblem ? { detail: lastProblem } : {}) };
 }
 
 async function readPage(message) {
@@ -868,72 +996,20 @@ async function clickElement(message) {
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
   await focusIfRequested(tab, message.focus);
-  const target = await locateAndAnimate(tab.id, message, true, "Clicando");
-  if (!target || target.error) return target || { error: "click-failed" };
-  await waitForCursor(message, target.durationMs);
-  const clickResult = await tryCdp(message, () => cdpClick(tab.id, target.x, target.y, clickOptions(message)));
-  if (clickResult) return { tabId: tab.id, cdp: true, ...target };
-  await runInTab(
-    tab.id,
-    (selector, text, index, x, y, doubleClick) => {
-      const isVisible = (el) => {
-        const computedStyle = window.getComputedStyle(el);
-        if (computedStyle.display === "none" || computedStyle.visibility === "hidden") return false;
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      };
-      const clean = (s) => String(s || "").replace(/\s+/g, " ").trim();
-      let el = null;
-      if (selector) {
-        const matchList = Array.from(document.querySelectorAll(selector)).filter(isVisible);
-        el = matchList[index] || matchList[0] || null;
-      } else if (text) {
-        const wanted = clean(text).toLowerCase();
-        const candidates = Array.from(
-          document.querySelectorAll('button, a, [role="button"], [role="option"], [role="menuitem"], [role="tab"], input[type="submit"], label, span, div')
-        ).filter(isVisible);
-        const exactMatches = candidates.filter((item) => clean(item.innerText || item.value || item.getAttribute("aria-label")).toLowerCase() === wanted);
-        const partialMatches = candidates.filter((item) => clean(item.innerText || item.value || item.getAttribute("aria-label")).toLowerCase().includes(wanted));
-        const matchList = exactMatches.length ? exactMatches : partialMatches;
-        el = matchList[index] || matchList[0] || null;
-      }
-      if (!el) el = document.elementFromPoint(x, y);
-      if (!el) return;
-      const clickable = el.closest('a, button, [role="button"], [role="option"], [role="menuitem"], [role="tab"], input[type="submit"], label') || el;
-      clickable.focus && clickable.focus();
-      if (typeof PointerEvent === "function") {
-        clickable.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerType: "mouse", isPrimary: true }));
-      }
-      clickable.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-      if (typeof PointerEvent === "function") {
-        clickable.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerType: "mouse", isPrimary: true }));
-      }
-      clickable.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-      clickable.click();
-      if (doubleClick) {
-        clickable.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-      }
-    },
-    [
-      message.selector || "",
-      message.text || "",
-      Number.isInteger(message.index) ? message.index : 0,
-      target.x,
-      target.y,
-      Boolean(message.doubleClick)
-    ]
-  );
-  return { tabId: tab.id, cdp: false, ...target };
+  const guard = await startActing(message, tab.id);
+  const clicked = await locateAndClick(message, message, "Clicando", clickOptions(message), guard);
+  return clicked.error ? clicked : { tabId: tab.id, ...clicked };
 }
 
 async function hoverElement(message) {
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
   await focusIfRequested(tab, message.focus);
-  const target = await locateAndAnimate(tab.id, message, false, "Hover");
+  await startActing(message, tab.id);
+  const target = await locateReachable(message, message, false, "Hover");
   if (!target || target.error) return target || { error: "hover-failed" };
   await waitForCursor(message, target.durationMs);
-  const hoverResult = await tryCdp(message, () => cdpHover(tab.id, target.x, target.y));
+  const hoverResult = await tryCdp(message, tab.id, () => cdpHover(tab.id, target.x, target.y));
   if (hoverResult) return { tabId: tab.id, cdp: true, ...target };
   await runInTab(
     tab.id,
@@ -949,6 +1025,18 @@ async function hoverElement(message) {
   return { tabId: tab.id, cdp: false, ...target };
 }
 
+// Localizar uma ponta pode ter rolado a página e tirado a outra do lugar: mede as duas juntas até repetirem.
+async function settleDragPoints(tabId) {
+  let previous = null;
+  for (let check = 0; check <= maxStabilityChecks; check += 1) {
+    const points = await callPage(tabId, "placeDrag", "drag_origin", "drag_destination");
+    if (!points || points.error || JSON.stringify(points) === JSON.stringify(previous)) return points;
+    previous = points;
+    await sleep(stabilityCheckMs);
+  }
+  return previous;
+}
+
 async function dragElement(message) {
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
@@ -959,43 +1047,49 @@ async function dragElement(message) {
   const destinationSpec = message.destination && typeof message.destination === "object"
     ? message.destination
     : { x: message.x2, y: message.y2, selector: message.targetSelector, text: message.targetText };
-  const origin = await locateAndAnimate(tab.id, originSpec, false, "Arrastando");
-  if (!origin || origin.error) return origin || { error: "origin-not-found" };
+  const guard = await startActing(message, tab.id);
+  const givenPoints = [["drag_origin", originSpec], ["drag_destination", destinationSpec]]
+    .filter(([, spec]) => typeof spec.x === "number" && typeof spec.y === "number")
+    .map(([key, spec]) => [key, spec.x, spec.y]);
+  await callPage(tab.id, "anchorDrag", givenPoints);
+  const origin = await locateReachable(message, originSpec, false, "Arrastando", "drag_origin");
+  if (!origin || origin.error) return { error: "origin-not-found", ...origin, end: "origin" };
   await waitForCursor(message, origin.durationMs);
-  const destination = await locateAndAnimate(tab.id, destinationSpec, true, "Soltando");
-  if (!destination || destination.error) return destination || { error: "destination-not-found" };
+  const destination = await locateReachable(message, destinationSpec, true, "Soltando", "drag_destination");
+  if (!destination || destination.error) return { error: "destination-not-found", ...destination, end: "destination" };
   await waitForCursor(message, destination.durationMs);
-  const dragResult = await tryCdp(message, () => cdpDrag(tab.id, origin.x, origin.y, destination.x, destination.y));
-  if (dragResult) return { tabId: tab.id, cdp: true, origin, destination };
-  await runInTab(
-    tab.id,
-    (x1, y1, x2, y2) => {
-      const sourceEl = document.elementFromPoint(x1, y1);
-      const targetEl = document.elementFromPoint(x2, y2) || sourceEl;
-      if (!sourceEl) return;
-      sourceEl.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, clientX: x1, clientY: y1 }));
-      document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, clientX: x2, clientY: y2 }));
-      targetEl.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, clientX: x2, clientY: y2 }));
-    },
-    [origin.x, origin.y, destination.x, destination.y]
-  );
-  return { tabId: tab.id, cdp: false, origin, destination };
+  const points = await settleDragPoints(tab.id);
+  if (!points || points.error) return { error: "drag-failed", ...points, tabId: tab.id };
+  // A página pode ter rolado depois que cada ponta foi conferida: vale o site em que elas estão agora.
+  const from = await requireAllowedPlace(message, points.origin);
+  const to = await requireAllowedPlace(message, points.destination);
+  if (to.x !== destination.x || to.y !== destination.y) {
+    await callPage(tab.id, "moveCursor", to.x, to.y, { withClick: true, label: "Soltando" });
+  }
+  Object.assign(origin, from);
+  Object.assign(destination, to);
+  const dragResult = await tryCdp(message, tab.id, () => cdpDrag(tab.id, from.x, from.y, to.x, to.y, guard));
+  if (!dragResult) await actInPage(guard, tab.id, "syntheticDrag", from, to);
+  return { tabId: tab.id, cdp: Boolean(dragResult), origin, destination };
 }
 
 async function ensureLogin(message) {
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
-  const checkLoginScreen = () => runInTab(tab.id, () => {
-    const url = location.href;
-    const hasPassword = Boolean(document.querySelector('input[type="password"]'));
-    const buttons = Array.from(document.querySelectorAll('button, input[type="submit"]'));
-    const loginButton = buttons.find((el) => String(el.innerText || el.value || "").trim().toLowerCase() === "Entrar".toLowerCase());
-    return {
-      url,
-      onLoginScreen: /\/login\b/i.test(url) || (hasPassword && Boolean(loginButton)),
-      hasLoginButton: Boolean(loginButton)
-    };
-  });
+  const checkLoginScreen = async () => {
+    await waitForDocument(await getExistingTab(tab.id));
+    return runInTab(tab.id, () => {
+      const url = location.href;
+      const hasPassword = Boolean(document.querySelector('input[type="password"]'));
+      const buttons = Array.from(document.querySelectorAll('button, input[type="submit"]'));
+      const loginButton = buttons.find((el) => String(el.innerText || el.value || "").trim().toLowerCase() === "Entrar".toLowerCase());
+      return {
+        url,
+        onLoginScreen: /\/login\b/i.test(url) || (hasPassword && Boolean(loginButton)),
+        hasLoginButton: Boolean(loginButton)
+      };
+    });
+  };
   let state = await checkLoginScreen();
   if (!state || !state.onLoginScreen) {
     return { ok: true, tabId: tab.id, alreadyLoggedIn: true, attempts: 0, url: state ? state.url : tab.url };
@@ -1003,21 +1097,26 @@ async function ensureLogin(message) {
   const maxAttempts = Math.max(1, Math.min(3, Number(message.attempts) || 2));
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     await sleep(650);
+    const guard = await startActing(message, tab.id);
     if (hasCdp()) {
       const formPoint = await runInTab(tab.id, () => {
         const ref = document.querySelector('h1, h2, form');
         if (!ref) return null;
         const r = ref.getBoundingClientRect();
-        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + Math.min(20, r.height / 2)) };
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + Math.min(20, r.height / 2)), site: location.href };
       }).catch(() => null);
-      if (formPoint && Number.isFinite(formPoint.x) && Number.isFinite(formPoint.y)) {
-        await cdpClick(tab.id, formPoint.x, formPoint.y, false).catch(() => {});
+      if (formPoint) {
+        const { x, y } = await requireAllowedPlace(message, formPoint);
+        await cdpClick(tab.id, x, y, {}, guard).catch(() => {});
         await sleep(350);
       }
     }
-    await clickElement({ tabId: tab.id, text: "Entrar", forceCdp: true });
+    // A tela de login pode redirecionar sozinha enquanto o botão é procurado; logo abaixo se vê onde ela foi parar.
+    await clickElement({ action: "login", tabId: tab.id, text: "Entrar", context: message.context }).catch((error) => {
+      if (error.message !== "page-navigated") throw error;
+    });
     if (hasCdp()) {
-      await cdpWaitForNetworkIdle(tab.id, 700, 10000).catch(() => {});
+      await cdpWaitForNetworkIdle(tab.id, 700, 10000, message.context).catch(() => {});
     } else {
       await sleep(1800);
     }
@@ -1035,124 +1134,113 @@ async function typeText(message) {
   if (!tab) return { error: "no-tab" };
   await focusIfRequested(tab, message.focus);
   const text = String(message.text ?? message.value ?? "");
-  let focusedField = null;
-  if (message.selector || message.placeholder || message.ref) {
-    focusedField = await focusField(tab.id, message.selector || "", message.placeholder || "", message.ref || "");
-    if (!focusedField || focusedField.error) return focusedField || { error: "field-not-found" };
-    await waitForCursor(message, focusedField.durationMs);
-  } else {
-    await showCursorLabel(tab.id, "Digitando", text);
-  }
-  const typingResult = await tryCdp(message, async () => {
-    if (focusedField) await cdpClick(tab.id, focusedField.x, focusedField.y, false);
-    return cdpType(tab.id, text, Boolean(message.humanLike));
+  const hasField = Boolean(message.selector || message.placeholder || message.ref);
+  const guard = await startActing(message, tab.id);
+  const field = hasField ? await locateField(message) : await reachField(message, callUntilSettled(message, "useFocusedField", { text }, focusLimitMs));
+  if (hasField) await waitForCursor(message, field.durationMs);
+  const typed = await tryCdp(message, tab.id, async () => {
+    const { maxLength } = hasField ? await focusField(message, field, guard) : field;
+    return typeInto(message, text, maxLength, guard);
   });
-  if (typingResult) return { tabId: tab.id, ...typingResult };
-  const typed = await runInTab(
-    tab.id,
-    (sel, placeholderText, value, targetRef) => {
-      let el = targetRef && window.__ghostabPage ? window.__ghostabPage.byRef(targetRef) : null;
-      if (!el && sel) el = document.querySelector(sel);
-      if (!el && placeholderText) {
-        const p = placeholderText.toLowerCase();
-        el = Array.from(document.querySelectorAll("input, textarea")).find(
-          (item) => (item.placeholder || "").toLowerCase().includes(p)
-        );
-      }
-      if (!el) el = document.activeElement;
-      if (!el || (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA" && !el.isContentEditable)) return false;
-      el.focus();
-      if (el.isContentEditable) {
-        el.textContent = String(el.textContent || "") + value;
-      } else {
-        const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
-        setter.call(el, String(el.value || "") + value);
-      }
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-      el.dispatchEvent(new Event("change", { bubbles: true }));
-      return true;
-    },
-    [message.selector || "", message.placeholder || "", text, message.ref || ""]
-  );
-  if (!typed) return { error: "field-not-found", tabId: tab.id };
-  return { tabId: tab.id, ok: true, cdp: false, size: text.length };
+  if (!typed) await actInPage(guard, tab.id, "appendText", text);
+  return { tabId: tab.id, ...(typed || { ok: true, cdp: false, size: text.length }), ...(field.obscuredBy ? { obscuredBy: field.obscuredBy } : {}) };
 }
 
-async function focusField(tabId, selector, placeholder, ref) {
-  return runInTab(
-    tabId,
-    async (sel, placeholderText, targetRef) => {
-      let el = targetRef && window.__ghostabPage ? window.__ghostabPage.byRef(targetRef) : null;
-      if (targetRef && !el) return { error: "ref-not-found" };
-      if (!el && sel) el = document.querySelector(sel);
-      if (!el && placeholderText) {
-        const p = placeholderText.toLowerCase();
-        el = Array.from(document.querySelectorAll("input, textarea")).find(
-          (item) => (item.placeholder || "").toLowerCase().includes(p)
-        );
-      }
-      if (!el) return { error: "field-not-found" };
-      const rectBefore = el.getBoundingClientRect();
-      const offscreen = rectBefore.top < 24 || rectBefore.bottom > window.innerHeight - 24 || rectBefore.left < 0 || rectBefore.right > window.innerWidth;
-      if (offscreen) {
-        el.scrollIntoView({ block: "center", behavior: "instant" });
-      }
-      const r = el.getBoundingClientRect();
-      const x = r.left + r.width / 2;
-      const y = r.top + r.height / 2;
-      const fieldLabel = el.placeholder || el.name || el.id || "";
-      const label = fieldLabel ? "Digitando · " + fieldLabel : "Digitando";
-      document.dispatchEvent(new CustomEvent("ghostab-mouse", {
-        bubbles: true,
-        detail: { x, y, withClick: true, label }
-      }));
-      const host = document.getElementById("ghostab-cursor");
-      const durationMs = host && host.dataset.durationMs !== undefined ? Number(host.dataset.durationMs) : 280;
-      return { ok: true, x: Math.round(x), y: Math.round(y), tag: el.tagName.toLowerCase(), name: el.name || el.id || "", durationMs };
-    },
-    [selector, placeholder, ref || ""]
-  );
+// O campo a que uma função de page.js chegou, ou lança o motivo de não dar.
+async function reachField(message, reaching) {
+  const { error, isClosed, ...details } = await requireAllowedPlace(message, (await reaching) || { error: "field-not-found" });
+  if (error) throw actionError(error, { ...details, tabId: message.tabId });
+  if (isClosed && !(await acceptsTextInside(message.tabId))) throw actionError("field-not-editable", { tabId: message.tabId });
+  return details;
+}
+
+// Só a extensão vê o que tem o foco dentro de um componente fechado.
+function acceptsTextInside(tabId) {
+  return runInTab(tabId, () => {
+    let active = document.activeElement;
+    let root = chrome.dom.openOrClosedShadowRoot(active);
+    while (root && root.activeElement) {
+      active = root.activeElement;
+      root = chrome.dom.openOrClosedShadowRoot(active);
+    }
+    return active.matches(":read-write:not(:disabled), iframe, frame, object") || Boolean(active.editContext);
+  }, [], "ISOLATED");
+}
+
+// Com sites protegidos na lista, confere antes de cada tecla onde está o foco: um Tab pode ter entrado num iframe de um deles.
+// A página só fica sabendo disso um instante depois da tecla; quando todos os iframes respondem, ela já soube.
+function guardFocus(message, guard) {
+  return async () => {
+    await guard();
+    const hasProtected = typeof protectedHostsPattern === "function" && Boolean(protectedHostsPattern());
+    if (!hasProtected) return;
+    await injectInTab(message.tabId, { target: { tabId: message.tabId, allFrames: true }, func: () => true });
+    await reachField(message, callPage(message.tabId, "focusedSite"));
+  };
+}
+
+// Num campo com limite, o texto vai em pedaços do tamanho que cabe: se for um código dividido em caixas, a página passa o foco
+// para a seguinte a cada uma que enche. Se o foco fica no campo cheio, o resto vai de uma vez, e o Chrome corta o excesso.
+async function typeInto(message, text, maxLength, guard) {
+  const type = (part) => cdpType(message.tabId, part, Boolean(message.humanLike), guardFocus(message, guard));
+  let rest = text;
+  while (maxLength > 0) {
+    const { room } = await reachField(message, callUntilSettled(message, "roomToType", {}, focusLimitMs));
+    if (room === null || room >= rest.length) break;
+    // Um emoji ocupa dois lugares, e a metade dele viraria outro caractere.
+    const part = rest.slice(0, room).replace(/[\uD800-\uDBFF]$/, "");
+    if (!part) break;
+    await type(part);
+    rest = rest.slice(part.length);
+  }
+  return { ...(await type(rest)), size: text.length };
+}
+
+function locateField(message) {
+  const { ref, selector, placeholder } = message;
+  return reachField(message, findTarget(message, "locateField", { ref, selector, placeholder }));
+}
+
+// O texto só sai depois de confirmar que o foco está no campo: senão apagaria e digitaria em outro lugar.
+// Um campo coberto recebe o foco sem clique.
+async function focusField(message, field, guard, mayPick) {
+  const isOnTarget = async () => (await checkTarget(message, field)).isOnTarget;
+  if (!field.obscuredBy) await cdpClick(message.tabId, field.x, field.y, {}, guard, isOnTarget);
+  return reachField(message, callUntilSettled(message, "focusTarget", { mayPick }, focusLimitMs));
 }
 
 async function fillField(message) {
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
   await focusIfRequested(tab, message.focus);
-  const target = await focusField(tab.id, message.selector || "", message.placeholder || "", message.ref || "");
-  if (!target || target.error) return target || { error: "field-not-found" };
-  await waitForCursor(message, target.durationMs);
-  const fillResult = await tryCdp(message, async () => {
-    await cdpClick(tab.id, target.x, target.y, false);
-    await cdpKey(tab.id, "a", 2);
-    await cdpKey(tab.id, "Backspace", 0);
-    return cdpType(tab.id, String(message.value ?? ""), Boolean(message.humanLike));
+  const guard = await startActing(message, tab.id);
+  const { typable, ...field } = await locateField(message);
+  await waitForCursor(message, field.durationMs);
+  const value = String(message.value ?? "");
+  // Data, cor, select e afins não recebem texto digitado: o valor vai direto.
+  const typed = typable && await tryCdp(message, tab.id, async () => {
+    const { isPicked, maxLength } = await focusField(message, field, guard, true);
+    if (isPicked) return null;
+    await replaceText(message, value, maxLength, guard);
+    // O texto já entrou; se a página saiu do ar logo depois, só não dá para dizer como ele ficou.
+    return { value: await callPage(tab.id, "typedValue").catch(() => null) };
   });
-  if (fillResult) return { tabId: tab.id, cdp: true, ...target };
-  const filled = await runInTab(
-    tab.id,
-    (sel, placeholderText, value, targetRef) => {
-      let el = targetRef && window.__ghostabPage ? window.__ghostabPage.byRef(targetRef) : null;
-      if (!el && sel) el = document.querySelector(sel);
-      if (!el && placeholderText) {
-        const p = placeholderText.toLowerCase();
-        el = Array.from(document.querySelectorAll("input, textarea")).find(
-          (item) => (item.placeholder || "").toLowerCase().includes(p)
-        );
-      }
-      if (!el) return false;
-      el.focus();
-      const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
-      setter.call(el, String(value ?? ""));
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-      el.dispatchEvent(new Event("change", { bubbles: true }));
-      return true;
-    },
-    [message.selector || "", message.placeholder || "", message.value ?? "", message.ref || ""]
-  );
-  if (!filled) return { error: "field-not-found", tabId: tab.id };
-  return { tabId: tab.id, cdp: false, ...target };
+  const outcome = typed || await actInPage(guard, tab.id, "fillTarget", value);
+  return { tabId: tab.id, cdp: Boolean(typed), ...field, ...outcome };
+}
+
+// O texto digitado substitui a seleção. Para esvaziar, Backspace; menos no campo que já está vazio:
+// num de etiquetas, ele apagaria a última etiqueta.
+async function replaceText(message, value, maxLength, guard) {
+  const { tabId } = message;
+  await guardFocus(message, guard)();
+  await cdpSelectAll(tabId);
+  if (value) {
+    await typeInto(message, value, maxLength, guard);
+  } else if ((await callPage(tabId, "typedValue")) !== "") {
+    await guard();
+    await cdpKey(tabId, "Backspace", 0);
+  }
 }
 
 async function pressKey(message) {
@@ -1161,20 +1249,12 @@ async function pressKey(message) {
   await focusIfRequested(tab, message.focus);
   const keyName = String(message.key || "Enter");
   const repeatCount = Number(message.repeat) || 1;
-  await showCursorLabel(tab.id, "Tecla · " + keyName + (repeatCount > 1 ? " ×" + repeatCount : ""));
-  const keyResult = await tryCdp(message, () => cdpKeys(tab.id, keyName, message.repeat, message.modifiers));
-  if (keyResult) return { tabId: tab.id, ...keyResult };
-  const domResult = await runInTab(
-    tab.id,
-    (selector, key) => {
-      const target = (selector ? document.querySelector(selector) : null) || document.activeElement || document.body;
-      target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-      target.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true, cancelable: true }));
-      return { ok: true, cdp: false, key: key };
-    },
-    [message.selector || "", keyName]
-  );
-  return { tabId: tab.id, ...(domResult || { ok: true, cdp: false, key: keyName }) };
+  const guard = await startActing(message, tab.id);
+  const label = "Tecla · " + keyName + (repeatCount > 1 ? " ×" + repeatCount : "");
+  await requireAllowedPlace(message, (await callPage(tab.id, "showLabel", label).catch(() => null)) || {});
+  const modifiers = message.modifiers ?? message.modifierKeys;
+  const keyResult = await tryCdp(message, tab.id, () => cdpKeys(tab.id, keyName, message.repeat, modifiers, guardFocus(message, guard)));
+  return { tabId: tab.id, ...(keyResult || await actInPage(guard, tab.id, "syntheticKey", message.selector || "", keyName)) };
 }
 
 async function uploadFiles(message) {
@@ -1185,79 +1265,35 @@ async function uploadFiles(message) {
     ? message.files.map(String)
     : (message.file ? [String(message.file)] : []);
   if (!files.length) return { error: "file-required" };
-  const res = await cdpUpload(tab.id, message.selector || 'input[type="file"]', files, message.ref || "");
+  const checkSite = (url) => requireAllowedSite(message.action, tab.id, url);
+  const res = await cdpUpload(tab.id, message.selector || 'input[type="file"]', files, message.ref || "", checkSite);
   return { tabId: tab.id, ...res };
 }
+
+const scrollDirections = {
+  down: { vector: [0, 1], arrow: "↓" },
+  up: { vector: [0, -1], arrow: "↑" },
+  right: { vector: [1, 0], arrow: "→" },
+  left: { vector: [-1, 0], arrow: "←" }
+};
 
 async function scrollPage(message) {
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
-  const directionVectors = {
-    down: [0, 1],
-    up: [0, -1],
-    right: [1, 0],
-    left: [-1, 0]
-  };
-  const vector = directionVectors[String(message.direction || "").toLowerCase()] || null;
+  const { ref, selector, x, y, deltaY, pointX, pointY } = message;
+  const direction = scrollDirections[String(message.direction || "").toLowerCase()];
   const step = 100 * (Number(message.amount) || 3);
-  const hasPoint = typeof message.pointX === "number" && typeof message.pointY === "number";
-  const data = await runInTab(
-    tab.id,
-    (selector, ref, offset, point, x, y, deltaY, arrow) => {
-      const byRef = ref && window.__ghostabPage ? window.__ghostabPage.byRef(ref) : null;
-      if (ref && !byRef) return { error: "ref-not-found" };
-      const position = () => ({ ok: true, scrollX: window.scrollX, scrollY: window.scrollY });
-      const pointCursor = (px, py, label) => {
-        document.dispatchEvent(new CustomEvent("ghostab-mouse", {
-          bubbles: true,
-          detail: { x: px, y: py, withClick: false, label }
-        }));
-      };
-      if (byRef && !offset) {
-        byRef.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-        const rect = byRef.getBoundingClientRect();
-        const name = String(byRef.innerText || byRef.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 30);
-        pointCursor(rect.left + rect.width / 2, rect.top + rect.height / 2, name ? "Rolando até · " + name : "Rolando até o elemento");
-        return position();
-      }
-      if (offset) {
-        const [dx, dy] = offset;
-        const pointX = point ? point[0] : window.innerWidth / 2;
-        const pointY = point ? point[1] : window.innerHeight / 2;
-        pointCursor(pointX, pointY, "Rolando " + arrow);
-        let container = byRef || document.elementFromPoint(pointX, pointY);
-        while (container && container !== document.body && container !== document.documentElement) {
-          const computedStyle = window.getComputedStyle(container);
-          const scrollsY = dy !== 0 && /auto|scroll/.test(computedStyle.overflowY) && container.scrollHeight > container.clientHeight;
-          const scrollsX = dx !== 0 && /auto|scroll/.test(computedStyle.overflowX) && container.scrollWidth > container.clientWidth;
-          if (scrollsY || scrollsX) break;
-          container = container.parentElement;
-        }
-        const isPage = !container || container === document.body || container === document.documentElement;
-        (isPage ? window : container).scrollBy({ left: dx, top: dy, behavior: "instant" });
-        return position();
-      }
-      const target = selector ? document.querySelector(selector) : window;
-      if (!target) return { error: "container-not-found" };
-      if (typeof deltaY === "number" && deltaY !== 0) {
-        target.scrollBy({ top: deltaY, behavior: "instant" });
-      } else {
-        target.scrollTo({ left: Number(x) || 0, top: Number(y) || 0, behavior: "instant" });
-      }
-      return position();
-    },
-    [
-      message.selector || "",
-      message.ref || "",
-      vector ? [vector[0] * step, vector[1] * step] : null,
-      hasPoint ? [message.pointX, message.pointY] : null,
-      message.x ?? null,
-      message.y ?? null,
-      message.deltaY ?? null,
-      { down: "↓", up: "↑", right: "→", left: "←" }[String(message.direction || "").toLowerCase()] || ""
-    ]
-  );
-  return { tabId: tab.id, ...(data || {}) };
+  const data = await callPage(tab.id, "scroll", {
+    ref: ref || "",
+    selector: selector || "",
+    offset: direction ? direction.vector.map((side) => side * step) : null,
+    arrow: direction ? direction.arrow : "",
+    point: typeof pointX === "number" && typeof pointY === "number" ? [pointX, pointY] : null,
+    x,
+    y,
+    deltaY: Number(deltaY) || 0
+  });
+  return { tabId: tab.id, ...(data || { error: "no-response" }) };
 }
 
 function waitForPaint(tabId) {
@@ -1277,7 +1313,29 @@ function waitForPaint(tabId) {
   ).catch(() => false);
 }
 
+const inCaptureOrder = createQueue();
+
+// Sem o depurador, o Chrome só fotografa a aba da frente. Trazer a aba, fotografar e devolver a anterior é uma coisa só: com
+// dois prints ao mesmo tempo, um sairia com a imagem do outro.
+function captureInFront({ id, windowId }) {
+  return inCaptureOrder(async () => {
+    const [previousTab] = await chrome.tabs.query({ active: true, windowId });
+    const isBehind = !previousTab || previousTab.id !== id;
+    if (isBehind) await chrome.tabs.update(id, { active: true });
+    try {
+      const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: "png" });
+      return dataUrl.replace(/^data:image\/png;base64,/, "");
+    } finally {
+      if (isBehind && previousTab) await chrome.tabs.update(previousTab.id, { active: true }).catch(() => {});
+    }
+  });
+}
+
 async function screenshotTab(message) {
+  const hasRegion = message.region && message.region.length !== 0;
+  if (hasRegion && !isValidRegion(message.region)) {
+    return { error: "invalid-region", hint: "use x0,y0,x1,y1 em pixels de CSS, com x1 > x0 e y1 > y0" };
+  }
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
   await focusIfRequested(tab, message.focus);
@@ -1295,15 +1353,7 @@ async function screenshotTab(message) {
       dimensions = { format: shot.format, width: shot.width, height: shot.height, resize: shot.resize };
       usedCdp = true;
     } else {
-      const [previousTab] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
-      if (!previousTab || previousTab.id !== tab.id) {
-        await chrome.tabs.update(tab.id, { active: true });
-      }
-      const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
-      base64 = dataUrl.replace(/^data:image\/png;base64,/, "");
-      if (!message.focus && previousTab && previousTab.id !== tab.id) {
-        await chrome.tabs.update(previousTab.id, { active: true }).catch(() => {});
-      }
+      base64 = await captureInFront(tab);
     }
   } finally {
     await chrome.tabs.sendMessage(tab.id, { action: "cursor-capture-end" }).catch(() => {});
@@ -1354,176 +1404,47 @@ async function selectAntdOption(message) {
   const option = String(message.option || "");
   if (!option) return { error: "option-required" };
   await focusIfRequested(tab, message.focus);
-  const field = await runInTab(
-    tab.id,
-    async (selector, fieldName) => {
-      const isVisible = (el) => {
-        const e = window.getComputedStyle(el);
-        if (e.display === "none" || e.visibility === "hidden" || e.opacity === "0") return false;
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      };
-      const clean = (s) => String(s || "").replace(/\s+/g, " ").trim().toLowerCase();
-      let target = selector ? document.querySelector(selector) : null;
-      if (!target && fieldName) {
-        const term = clean(fieldName);
-        const selects = Array.from(document.querySelectorAll(".ant-select")).filter(isVisible);
-        target = selects.find((el) => {
-          const input = el.querySelector("input");
-          const id = input ? (input.id || input.name || "") : "";
-          const placeholder = el.querySelector(".ant-select-selection-placeholder");
-          const item = el.closest(".ant-form-item");
-          const label = item ? item.querySelector("label") : null;
-          return clean(id).includes(term)
-            || clean(placeholder && placeholder.textContent).includes(term)
-            || clean(label && label.textContent).includes(term);
-        });
-      }
-      if (!target) return { error: "select-not-found" };
-      const rectBefore = target.getBoundingClientRect();
-      const offscreen = rectBefore.top < 24 || rectBefore.bottom > window.innerHeight - 24 || rectBefore.left < 0 || rectBefore.right > window.innerWidth;
-      if (offscreen) {
-        target.scrollIntoView({ block: "center", behavior: "instant" });
-      }
-      const r = target.getBoundingClientRect();
-      const x = r.left + r.width / 2;
-      const y = r.top + r.height / 2;
-      document.dispatchEvent(new CustomEvent("ghostab-mouse", {
-        bubbles: true,
-        detail: { x, y, withClick: true, label: "Abrindo seletor" }
-      }));
-      const host = document.getElementById("ghostab-cursor");
-      const durationMs = host && host.dataset.durationMs !== undefined ? Number(host.dataset.durationMs) : 280;
-      return { ok: true, x: Math.round(x), y: Math.round(y), durationMs };
-    },
-    [message.selector || "", message.field || message.placeholder || ""]
-  );
-  if (!field || field.error) return field || { error: "select-not-found" };
-  await waitForCursor(message, field.durationMs);
-  const useCdp = hasCdp() && message.cdp !== false;
-  if (useCdp) {
-    await cdpClick(tab.id, field.x, field.y, false);
-  } else {
-    await runInTab(
-      tab.id,
-      (selector, fieldName) => {
-        const clean = (s) => String(s || "").replace(/\s+/g, " ").trim().toLowerCase();
-        let target = selector ? document.querySelector(selector) : null;
-        if (!target && fieldName) {
-          const term = clean(fieldName);
-          target = Array.from(document.querySelectorAll(".ant-select")).find((el) => {
-            const input = el.querySelector("input");
-            const id = input ? (input.id || input.name || "") : "";
-            const placeholder = el.querySelector(".ant-select-selection-placeholder");
-            const item = el.closest(".ant-form-item");
-            const label = item ? item.querySelector("label") : null;
-            return clean(id).includes(term)
-              || clean(placeholder && placeholder.textContent).includes(term)
-              || clean(label && label.textContent).includes(term);
-          });
-        }
-        const trigger = target ? (target.querySelector(".ant-select-selector") || target) : null;
-        if (!trigger) return;
-        trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-        trigger.click();
-      },
-      [message.selector || "", message.field || message.placeholder || ""]
-    );
-  }
+  const guard = await startActing(message, tab.id);
+  const fieldSpec = { selector: message.selector, selectField: message.field || message.placeholder };
+  const field = await locateAndClick(message, fieldSpec, "Abrindo seletor", {}, guard);
+  if (field.error === "element-not-found") return { error: "select-not-found" };
+  if (field.error) return field;
   await sleep(280);
-  if (message.search) {
-    if (useCdp) {
-      await cdpType(tab.id, option);
-    } else {
-      await runInTab(
-        tab.id,
-        (value) => {
-          const input = document.activeElement && document.activeElement.tagName === "INPUT"
-            ? document.activeElement
-            : document.querySelector(".ant-select-open input");
-          if (!input) return;
-          input.focus();
-          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-          setter.call(input, value);
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-        },
-        [option]
-      );
-    }
-    await sleep(300);
-  }
-  const optionItem = await runInTab(
-    tab.id,
-    async (optionText) => {
-      const isVisible = (el) => {
-        const e = window.getComputedStyle(el);
-        if (e.display === "none" || e.visibility === "hidden" || e.opacity === "0") return false;
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      };
-      const clean = (s) => String(s || "").replace(/\s+/g, " ").trim();
-      const wantedLower = clean(optionText).toLowerCase();
-      const options = Array.from(document.querySelectorAll('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option, [role="option"]')).filter(isVisible);
-      const exactMatch = options.find((el) => clean(el.textContent).toLowerCase() === wantedLower);
-      const partialMatch = options.find((el) => clean(el.textContent).toLowerCase().includes(wantedLower));
-      const chosen = exactMatch || partialMatch;
-      if (!chosen) return { error: "option-not-found", availableOptions: options.slice(0, 12).map((o) => clean(o.textContent)) };
-      const rectBefore = chosen.getBoundingClientRect();
-      const offscreen = rectBefore.top < 24 || rectBefore.bottom > window.innerHeight - 24;
-      if (offscreen) {
-        chosen.scrollIntoView({ block: "center", behavior: "instant" });
-      }
-      const r = chosen.getBoundingClientRect();
-      const x = r.left + r.width / 2;
-      const y = r.top + r.height / 2;
-      const name = clean(chosen.textContent);
-      document.dispatchEvent(new CustomEvent("ghostab-mouse", {
-        bubbles: true,
-        detail: { x, y, withClick: true, label: "Selecionando · " + name }
-      }));
-      const host = document.getElementById("ghostab-cursor");
-      const durationMs = host && host.dataset.durationMs !== undefined ? Number(host.dataset.durationMs) : 280;
-      return { ok: true, x: Math.round(x), y: Math.round(y), chosen: name, durationMs };
-    },
-    [option]
-  );
-  if (!optionItem || optionItem.error) return optionItem || { error: "option-not-found" };
-  await waitForCursor(message, optionItem.durationMs);
-  if (useCdp) {
-    await cdpClick(tab.id, optionItem.x, optionItem.y, false);
+  if (message.search) await searchOption(message, option, field.cdp, guard);
+  const chosen = await locateAndClick(message, { option }, "Selecionando", {}, guard);
+  // Sem a opção, a lista aberta ficaria por cima do resto da página.
+  if (chosen.error || !message.keepOpen) await closeOpenSelect(tab.id);
+  return chosen.error ? chosen : { tabId: tab.id, cdp: field.cdp, option: chosen.text };
+}
+
+// Uma lista sem busca não tem onde escrever, mas mostra as opções todas; segue sem filtrar.
+async function searchOption(message, option, cdp, guard) {
+  const place = await callUntilSettled(message, "useFocusedField", { text: option }, focusLimitMs);
+  if (!place || place.error) return;
+  await requireAllowedPlace(message, place);
+  if (cdp) {
+    await cdpType(message.tabId, option, false, guardFocus(message, guard));
   } else {
-    await runInTab(
-      tab.id,
-      (optionText) => {
-        const clean = (s) => String(s || "").replace(/\s+/g, " ").trim().toLowerCase();
-        const wantedLower = clean(optionText);
-        const options = Array.from(document.querySelectorAll('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option, [role="option"]'));
-        const chosen = options.find((el) => clean(el.textContent) === wantedLower)
-          || options.find((el) => clean(el.textContent).includes(wantedLower));
-        if (!chosen) return;
-        chosen.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-        chosen.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
-        chosen.click();
-      },
-      [option]
-    );
+    await actInPage(guard, message.tabId, "appendText", option);
   }
-  if (!message.keepOpen) {
-    await sleep(120);
-    if (hasCdp()) {
-      await cdpKey(tab.id, "Escape", 0).catch(() => {});
+  await sleep(300);
+}
+
+async function closeOpenSelect(tabId) {
+  await sleep(120);
+  const stillOpen = await runInTab(tabId, () => Boolean(document.querySelector(".ant-select-open"))).catch(() => false);
+  // Com a lista já fechada, o Escape iria para o modal em volta e fecharia o formulário.
+  if (!stillOpen) return;
+  if (hasCdp()) await cdpKey(tabId, "Escape", 0).catch(() => {});
+  await runInTab(tabId, () => {
+    const openSelectInput = document.querySelector(".ant-select-open input");
+    if (openSelectInput) {
+      openSelectInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true, cancelable: true }));
+      openSelectInput.blur();
     }
-    await runInTab(tab.id, () => {
-      const openSelectInput = document.querySelector(".ant-select-open input");
-      if (openSelectInput) {
-        openSelectInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true, cancelable: true }));
-        openSelectInput.blur();
-      }
-      document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-      document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
-    }).catch(() => {});
-  }
-  return { tabId: tab.id, cdp: useCdp, option: optionItem.chosen };
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+  }).catch(() => {});
 }
 
 async function readToastsInTab(message) {
@@ -1531,19 +1452,36 @@ async function readToastsInTab(message) {
   if (!tab) return { error: "no-tab" };
   const data = await runInTab(tab.id, () => {
     const clean = (s) => String(s || "").replace(/\s+/g, " ").trim();
+    const types = { error: "error", danger: "error", warning: "warning", success: "success" };
+    // Só as marcas dizem o tipo; a palavra "error" no texto do aviso não.
+    const typeIn = (markup) => {
+      const tags = String(markup || "").replace(/>[^<]*/g, ">").toLowerCase();
+      return types[Object.keys(types).find((word) => tags.includes(word))] || "info";
+    };
     const matchList = [];
     for (const el of document.querySelectorAll(".ant-notification-notice")) {
       const title = clean(el.querySelector(".ant-notification-notice-message")?.textContent);
       const description = clean(el.querySelector(".ant-notification-notice-description")?.textContent);
-      const classNameText = String(el.className || "");
-      const type = classNameText.includes("error") ? "error" : classNameText.includes("warning") ? "warning" : classNameText.includes("success") ? "success" : "info";
-      matchList.push({ origin: "notification", type, title, description });
+      matchList.push({ origin: "notification", type: typeIn(el.className), title, description });
     }
     for (const el of document.querySelectorAll(".ant-message-notice")) {
       const text = clean(el.textContent);
-      const classNameText = String(el.innerHTML || "");
-      const type = classNameText.includes("error") ? "error" : classNameText.includes("warning") ? "warning" : classNameText.includes("success") ? "success" : "info";
-      if (text) matchList.push({ origin: "message", type, title: text, description: "" });
+      if (text) matchList.push({ origin: "message", type: typeIn(el.innerHTML), title: text, description: "" });
+    }
+    // Os das outras bibliotecas se anunciam como alerta ou status e flutuam; um alerta fixo no meio da página não flutua.
+    // Os de 1 px são recados para leitor de tela.
+    const announced = '[role="alert"], [role="status"], [data-sonner-toast]';
+    const isFloating = (el) => Boolean(el) && (window.getComputedStyle(el).position === "fixed" || isFloating(el.parentElement));
+    const isShown = (el) => {
+      const { width, height } = el.getBoundingClientRect();
+      return width > 1 && height > 1 && window.getComputedStyle(el).visibility !== "hidden";
+    };
+    for (const el of document.querySelectorAll(announced)) {
+      const isRepeated = el.closest(".ant-notification-notice, .ant-message-notice") || (el.parentElement && el.parentElement.closest(announced));
+      const text = clean(el.innerText);
+      if (text && !isRepeated && isShown(el) && isFloating(el)) {
+        matchList.push({ origin: "alert", type: typeIn(el.outerHTML), title: text, description: "" });
+      }
     }
     return { total: matchList.length, items: matchList };
   });
@@ -1562,49 +1500,55 @@ async function readResponseBodyInTab(message) {
 async function runBatch(message) {
   const steps = Array.isArray(message.steps) ? message.steps : [];
   if (!steps.length) return { error: "steps-required" };
+  const context = message.context || {};
   const results = [];
   let batchTabId = message.tabId;
   let error = "";
+  let failed = 0;
+  const summary = () => ({ tabId: batchTabId, executed: results.length, total: steps.length, ...(failed ? { failed } : {}), results: results.slice() });
   for (const step of steps) {
-    const stepAction = String((step && step.action) || "");
+    // Se o prazo vencer no meio, a resposta ainda diz quais passos já foram feitos.
+    context.progress = summary();
+    if (context.expired) {
+      error = "timed-out-in-extension";
+      break;
+    }
+    if (results.length && context.isWanted && !(await context.isWanted())) {
+      error = "client-gone";
+      break;
+    }
+    const stepAction = step && typeof step.action === "string" ? step.action : "";
     let output;
     if (!stepAction || stepAction === "batch" || stepAction === "reload") {
       output = { error: "invalid-step" };
     } else {
       const command = { groupName: message.groupName, ...step };
-      if (command.tabId === undefined && batchTabId !== undefined) command.tabId = batchTabId;
-      try {
-        output = (await handle(command)) || { error: "no-response" };
-      } catch (thrown) {
-        output = { error: String(thrown && thrown.message ? thrown.message : thrown) };
+      command.tabId ??= batchTabId;
+      if (command.onDialog === undefined && message.onDialog !== undefined) {
+        command.onDialog = message.onDialog;
+        command.promptText ??= message.promptText;
       }
+      output = (await handle(command, context).catch(replyFor)) || { error: "no-response" };
     }
     results.push({ action: stepAction, ...output });
-    if (batchTabId === undefined && output.tabId) batchTabId = output.tabId;
+    batchTabId ??= output.tabId;
+    if (output.error) failed += 1;
     if (output.error && message.continueOnError !== true) {
       error = "step " + results.length + " (" + stepAction + "): " + output.error;
       break;
     }
   }
-  const summary = { tabId: batchTabId, executed: results.length, total: steps.length, results };
-  return error ? { error: error, ...summary } : { ok: true, ...summary };
+  return error ? { error: error, ...summary() } : { ok: true, ...summary() };
 }
 
 async function runJsInTab(message) {
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
   if (!hasCdp()) return { error: "cdp-unavailable" };
-  const res = await cdpEvaluate(tab.id, String(message.code || message.text || ""));
+  const protectedPattern = typeof protectedHostsPattern === "function" ? protectedHostsPattern() : "";
+  const res = await cdpEvaluate(tab.id, String(message.code || message.text || ""), protectedPattern);
+  if (res.refusedHost) throw hostProtected(tab.id, res.refusedHost);
   return { tabId: tab.id, ...res };
-}
-
-async function runWithPageHelpers(tabId, func, args) {
-  await chrome.scripting.executeScript({
-    target: { tabId: tabId },
-    world: "MAIN",
-    files: ["page.js"]
-  });
-  return runInTab(tabId, func, args);
 }
 
 async function readTreeInTab(message) {
@@ -1632,11 +1576,7 @@ async function findInTab(message) {
 async function readTextInTab(message) {
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
-  const data = await runWithPageHelpers(
-    tab.id,
-    (limit) => window.__ghostabPage.mainText(limit),
-    [Number(message.maxText) || 0]
-  );
+  const data = await callPage(tab.id, "mainText", Number(message.maxText) || 0);
   return { tabId: tab.id, ...(data || { error: "read-failed" }) };
 }
 
@@ -1644,13 +1584,9 @@ async function setFieldValue(message) {
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
   if (!message.ref) return { error: "ref-required" };
-  const pointed = await locateAndAnimate(tab.id, { ref: message.ref }, true, "Preenchendo").catch(() => null);
+  const pointed = await locateAndAnimate(message, { ref: message.ref }, true, "Preenchendo");
   if (pointed && pointed.error === "ref-not-found") return { tabId: tab.id, ...pointed };
-  const data = await runWithPageHelpers(
-    tab.id,
-    (ref, value) => window.__ghostabPage.setValue(ref, value),
-    [String(message.ref), message.value ?? ""]
-  );
+  const data = await callPage(tab.id, "setValue", String(message.ref), message.value ?? "");
   return { tabId: tab.id, ...(data || { error: "no-response" }) };
 }
 
@@ -1666,7 +1602,7 @@ async function navigateHistory(message, vector) {
   } catch (error) {
     return { error: "no-history", tabId: tab.id };
   }
-  await waitForTabLoad(tab.id, Number(message.timeoutMs) || 15000, true);
+  await waitForTabLoad(tab.id, waitLimit(message, 15000), true);
   const updatedTab = await getExistingTab(tab.id);
   return {
     tabId: tab.id,
@@ -1683,12 +1619,12 @@ async function showDefaultGroup() {
     group = testGroups[testGroups.length - 1] || null;
   }
   if (!group) {
-    return openInGroup(homeUrl, defaultGroupName, NaN, false, true);
+    return openInGroup(homeUrl, defaultGroupName, { focus: true });
   }
   await chrome.tabGroups.update(group.id, { collapsed: false });
   const tabs = await chrome.tabs.query({ groupId: group.id });
   if (!tabs.length) {
-    return openInGroup(homeUrl, group.title || defaultGroupName, NaN, false, true);
+    return openInGroup(homeUrl, group.title || defaultGroupName, { focus: true });
   }
   const lastItem = tabs[tabs.length - 1];
   await chrome.tabs.update(lastItem.id, { active: true });
@@ -1697,12 +1633,5 @@ async function showDefaultGroup() {
 }
 
 async function closeBridgeTabs() {
-  const tabs = await chrome.tabs.query({ url: "http://127.0.0.1:3939/*" });
-  const toClose = [];
-  for (const tab of tabs) {
-    const windowTabs = await chrome.tabs.query({ windowId: tab.windowId });
-    if (windowTabs.length <= 1) continue;
-    toClose.push(tab.id);
-  }
-  if (toClose.length) await chrome.tabs.remove(toClose);
+  for (const tab of await chrome.tabs.query({ url: "http://127.0.0.1:3939/*" })) await removeTab(tab, false);
 }

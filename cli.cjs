@@ -2,11 +2,15 @@
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
+const { commandTimeoutMs } = require("./bridge.cjs");
 
 const bridgeHost = "127.0.0.1";
 const bridgePort = 3939;
 const defaultGroupName = "Ghostab";
 const startWaitMs = 45000;
+const answerLimitMs = 5000;
+const projectVersion = require("./package.json").version;
+const smallestTabIdGuess = 1000000;
 const guidePath = path.join(__dirname, "CLI.md");
 
 const legacyCommandNames = {
@@ -42,6 +46,8 @@ const legacyCommandNames = {
   lote: "batch",
   recarregar: "reload",
   iniciar: "start",
+  parar: "stop",
+  reiniciar: "restart",
   ajuda: "help",
   guia: "help",
   preferencias: "settings"
@@ -105,7 +111,6 @@ const legacyFieldNames = {
   passos: "steps",
   continuarNoErro: "continueOnError",
   esperarCursor: "waitForCursor",
-  forcarCdp: "forceCdp",
   tentativas: "attempts",
   origem: "origin",
   destino: "destination",
@@ -148,7 +153,29 @@ function normalizeLegacyPayload(payload) {
   return normalized;
 }
 
+const bridgeFixes = {
+  "extension-disconnected": "A ponte está no ar, mas a extensão não respondeu. Confira se o Chrome está aberto e se a extensão Ghostab está ativa em chrome://extensions (pasta " + __dirname + ").",
+  "bridge-not-started": "Não foi possível subir a ponte na porta " + bridgePort + ". Veja se outra aplicação usa essa porta.",
+  "bridge-unreachable": "O sistema não deixou este processo falar com a porta " + bridgePort + " desta máquina. Num sandbox, como o do Claude Code, rode fora dele ou ligue sandbox.network.allowLocalBinding.",
+  "bridge-not-responding": "A ponte aceitou a conexão e não respondeu. Encerre o processo node bridge.cjs (porta " + bridgePort + ") e rode: node cli.cjs start",
+  "port-in-use": "Quem responde na porta " + bridgePort + " é outra aplicação, não a ponte do Ghostab. Encerre-a e rode: node cli.cjs start"
+};
+
+function bridgeError(code, message) {
+  return Object.assign(new Error(code), { code, details: { error: code, ...(message ? { message } : {}), fix: bridgeFixes[code] } });
+}
+
+// Com estes erros a ponte nem recebeu o pedido. Sem ninguém na porta a conexão é recusada; qualquer outra falha ao conectar
+// não diz se há ponte.
+const undeliveredErrors = new Set(["ECONNREFUSED", "bridge-unreachable", "port-in-use"]);
+
+function explainFailure(error) {
+  return error.syscall === "connect" && error.code !== "ECONNREFUSED" ? bridgeError("bridge-unreachable", error.message) : error;
+}
+
+// A ponte responde na hora, menos a um comando, que pode levar o tempo que ela dá à extensão.
 function sendRequest(method, route, body) {
+  const timeout = answerLimitMs + (route === "/command" ? commandTimeoutMs(body) : 0);
   return new Promise((resolve, reject) => {
     const payload = body ? Buffer.from(JSON.stringify(body), "utf8") : null;
     const headers = { host: bridgeHost + ":" + bridgePort };
@@ -156,21 +183,21 @@ function sendRequest(method, route, body) {
       headers["content-type"] = "application/json; charset=utf-8";
       headers["content-length"] = String(payload.length);
     }
-    const request = http.request({ host: bridgeHost, port: bridgePort, method, path: route, headers }, (response) => {
+    const request = http.request({ host: bridgeHost, port: bridgePort, method, path: route, headers, timeout }, (response) => {
       const chunks = [];
       response.on("data", (chunk) => chunks.push(chunk));
       response.on("end", () => {
         const text = Buffer.concat(chunks).toString("utf8");
-        let json = null;
         try {
-          json = text ? JSON.parse(text) : null;
+          resolve({ status: response.statusCode, body: text ? JSON.parse(text) : null });
         } catch (error) {
-          json = { raw: text };
+          reject(bridgeError("port-in-use"));
         }
-        resolve({ status: response.statusCode, body: json });
       });
+      response.on("error", reject);
     });
-    request.on("error", reject);
+    request.on("error", (error) => reject(explainFailure(error)));
+    request.on("timeout", () => request.destroy(bridgeError("bridge-not-responding")));
     if (payload) request.write(payload);
     request.end();
   });
@@ -187,6 +214,7 @@ function parseFlags(args) {
   const positional = [];
   let groupName = normalizeGroupName(process.env.GHOSTAB_GROUP);
   let focus = false;
+  let tabId;
   for (let i = 0; i < args.length; i += 1) {
     const argument = args[i];
     if (argument === "--group" || argument === "--grupo") {
@@ -201,13 +229,23 @@ function parseFlags(args) {
       groupName = normalizeGroupName(inlineGroup[1]);
       continue;
     }
+    if (argument === "--tab" || argument === "--aba") {
+      tabId = tabIdFrom(args[i + 1] || "?");
+      i += 1;
+      continue;
+    }
+    const inlineTab = argument.match(/^--(?:tab|aba)=(.*)$/);
+    if (inlineTab) {
+      tabId = tabIdFrom(inlineTab[1] || "?");
+      continue;
+    }
     if (argument === "--focus" || argument === "--focar") {
       focus = true;
       continue;
     }
     positional.push(argument);
   }
-  return { positional, groupName, focus };
+  return { positional, groupName, focus, tabId };
 }
 
 function isRef(value) {
@@ -219,8 +257,37 @@ function word(value) {
   return legacyWords[text] || text;
 }
 
+function usageError(code, details) {
+  return Object.assign(new Error(code), { details: { error: code, ...details } });
+}
+
 function tabIdFrom(value) {
-  return value ? Number(value) : undefined;
+  if (value === undefined || value === "") return undefined;
+  const tabId = Number(value);
+  if (!Number.isInteger(tabId) || tabId <= 0) {
+    throw usageError("invalid-tab-id", { value: String(value), hint: "use o tabId numérico devolvido por open ou tabs" });
+  }
+  return tabId;
+}
+
+function numberFrom(value, name) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) throw usageError("invalid-number", { field: name, value: String(value) });
+  return number;
+}
+
+// "scroll down <tabId>", sem a quantidade: os tabIds do Chrome passam de um milhão, e ninguém pede uma rolagem desse tamanho.
+function skipsScrollAmount(rest) {
+  return rest.length === 2 && Number(rest[1]) >= smallestTabIdGuess;
+}
+
+function scrollArguments(rest) {
+  const [amount, tabId] = skipsScrollAmount(rest) ? [undefined, rest[1]] : [rest[1], rest[2]];
+  return {
+    direction: word(rest[0] || "down"),
+    amount: amount ? numberFrom(amount, "amount") : 3,
+    tabId: tabIdFrom(tabId)
+  };
 }
 
 function targetFromArgument(value) {
@@ -238,6 +305,47 @@ function readJsonFile(filePath) {
 function readCode(value) {
   const code = String(value || "");
   return code.startsWith("@") ? fs.readFileSync(code.slice(1), "utf8").replace(/^﻿/, "") : code;
+}
+
+const settingKeys = {
+  cursor: "showCursor",
+  notice: "showNotice",
+  labels: "showLabels",
+  "idle-detach": "detachWhenIdle",
+  color: "accentColor",
+  "notice-text": "noticeText",
+  "protected-hosts": "protectedHosts",
+  "auto-login-hosts": "autoLoginHosts",
+  shortcuts: "shortcuts"
+};
+const switchKeys = new Set(["showCursor", "showNotice", "showLabels", "detachWhenIdle"]);
+const switchWords = {
+  on: true, true: true, 1: true, sim: true, ligar: true, ligado: true,
+  off: false, false: false, 0: false, "não": false, nao: false, desligar: false, desligado: false
+};
+
+// Sem valor, recusa: gravar vazio apagaria, sem aviso, a lista de sites protegidos.
+function settingArguments([name, ...words]) {
+  if (!name) return {};
+  const key = settingKeys[name] || name;
+  if (key === "reset") return { key };
+  const isSwitch = switchKeys.has(key);
+  const hint = isSwitch ? "use on ou off" : "passe o novo valor, ou --clear para esvaziar";
+  if (!words.length) throw usageError("value-required", { field: name, hint });
+  const value = words[0] === "--clear" ? "" : words.join(" ");
+  if (!isSwitch) return { key, value };
+  const position = value.toLowerCase();
+  if (!Object.hasOwn(switchWords, position)) throw usageError("invalid-value", { field: name, value, hint });
+  return { key, value: switchWords[position] };
+}
+
+// A ponte roda na pasta do projeto: um caminho relativo vale a partir de onde a CLI foi chamada.
+function withAbsoluteFiles(body) {
+  const absolute = (file) => (typeof file === "string" && file ? path.resolve(file) : file);
+  if (body.file) body.file = absolute(body.file);
+  if (body.files) body.files = Array.isArray(body.files) ? body.files.map(absolute) : absolute(body.files);
+  if (Array.isArray(body.steps)) body.steps.filter(Boolean).forEach(withAbsoluteFiles);
+  return body;
 }
 
 const commandBuilders = {
@@ -270,7 +378,12 @@ const commandBuilders = {
     };
   },
   hover: (rest) => ({ action: "hover", ...targetFromArgument(rest[0]), tabId: tabIdFrom(rest[1]) }),
-  drag: (rest) => ({ action: "drag", sourceText: rest[0], targetText: rest[1], tabId: tabIdFrom(rest[2]) }),
+  drag: (rest) => ({
+    action: "drag",
+    origin: targetFromArgument(rest[0]),
+    destination: targetFromArgument(rest[1]),
+    tabId: tabIdFrom(rest[2])
+  }),
   type: (rest) => ({ action: "type", text: rest[0], tabId: tabIdFrom(rest[1]), humanLike: word(rest[2]) === "human" }),
   fill: (rest) => ({
     action: "fill",
@@ -285,7 +398,7 @@ const commandBuilders = {
     action: "key",
     key: rest[0] || "Enter",
     tabId: tabIdFrom(rest[1]),
-    repeat: rest[2] ? Number(rest[2]) : undefined
+    repeat: rest[2] ? numberFrom(rest[2], "repeat") : undefined
   }),
   upload: (rest) => ({
     action: "upload",
@@ -295,12 +408,12 @@ const commandBuilders = {
   }),
   scroll: (rest) => (isRef(rest[0])
     ? { action: "scroll", ref: rest[0], tabId: tabIdFrom(rest[1]) }
-    : { action: "scroll", direction: word(rest[0] || "down"), amount: rest[1] ? Number(rest[1]) : 3, tabId: tabIdFrom(rest[2]) }),
+    : { action: "scroll", ...scrollArguments(rest) }),
   wait: (rest) => {
     const target = String(rest[0] || "");
     return { action: "wait", ...(/^\d+$/.test(target) ? { ms: Number(target) } : { text: target }), tabId: tabIdFrom(rest[1]) };
   },
-  "wait-for-network": (rest) => ({ action: "wait-for-network", tabId: tabIdFrom(rest[0]), idleMs: rest[1] ? Number(rest[1]) : 500 }),
+  "wait-for-network": (rest) => ({ action: "wait-for-network", tabId: tabIdFrom(rest[0]), idleMs: rest[1] ? numberFrom(rest[1], "idleMs") : 500 }),
   screenshot: (rest) => ({ action: "screenshot", file: rest[0], tabId: tabIdFrom(rest[1]) }),
   "screenshot-full": (rest) => ({ action: "screenshot", file: rest[0], fullPage: true, tabId: tabIdFrom(rest[1]) }),
   zoom: (rest) => ({
@@ -322,36 +435,19 @@ const commandBuilders = {
     tabId: tabIdFrom(rest[2]),
     search: word(rest[3]) === "search"
   }),
-  close: (rest) => ({ action: "close", tabId: Number(rest[0]) }),
+  close: (rest) => ({ action: "close", tabId: tabIdFrom(rest[0]) }),
   batch: (rest) => {
     const content = normalizeLegacyPayload(readJsonFile(rest[0]));
     const body = Array.isArray(content) ? { steps: content } : content;
-    return { ...body, action: "batch", tabId: rest[1] ? Number(rest[1]) : body.tabId };
+    return { ...body, action: "batch", tabId: tabIdFrom(rest[1]) ?? body.tabId };
   },
   js: (rest) => ({ action: "js", code: readCode(rest[0]), tabId: tabIdFrom(rest[1]) }),
-  settings: (rest) => {
-    const settingKeys = {
-      cursor: "showCursor",
-      notice: "showNotice",
-      labels: "showLabels",
-      "idle-detach": "detachWhenIdle",
-      color: "accentColor",
-      "notice-text": "noticeText",
-      "protected-hosts": "protectedHosts",
-      "auto-login-hosts": "autoLoginHosts",
-      shortcuts: "shortcuts"
-    };
-    const switchKeys = new Set(["showCursor", "showNotice", "showLabels", "detachWhenIdle"]);
-    const enabledWords = ["on", "true", "1", "ligar", "ligado"];
-    if (!rest[0]) return { action: "settings" };
-    const key = settingKeys[rest[0]] || rest[0];
-    const rawValue = rest.slice(1).join(" ");
-    return { action: "settings", key, value: switchKeys.has(key) ? enabledWords.includes(rawValue.toLowerCase()) : rawValue };
-  },
+  settings: (rest) => ({ action: "settings", ...settingArguments(rest) }),
   "silent-debugger": (rest) => ({ localScript: "silent-debugger.cjs", mode: rest[0] || "status" }),
   "record-start": (rest) => ({ action: "record-start", tabId: tabIdFrom(rest[0]) }),
   "record-stop": (rest) => ({ action: "record-stop", file: rest[0], tabId: tabIdFrom(rest[1]) }),
   reload: () => ({ action: "reload" }),
+  "close-bridge": () => ({ action: "close-bridge" }),
   json: (rest) => normalizeLegacyPayload(String(rest[0] || "").startsWith("@")
     ? readJsonFile(String(rest[0]).slice(1))
     : JSON.parse(rest.join(" ")))
@@ -359,13 +455,39 @@ const commandBuilders = {
 
 const commandsWithoutGroup = new Set(["ping", "groups", "detach-all", "close", "reload", "settings"]);
 
+// Onde cada comando lê o tabId. O --tab entra nessa posição e os argumentos seguintes andam uma casa.
+const tabIdPositions = {
+  ...positionedAt(0, ["back", "forward", "read", "text", "tree", "toasts", "login", "wait-for-network", "console", "attach", "detach", "close", "record-start"]),
+  ...positionedAt(1, ["open", "navigate", "find", "click", "hover", "type", "key", "wait", "screenshot", "screenshot-full", "network", "response-body", "batch", "js", "record-stop"]),
+  ...positionedAt(2, ["drag", "fill", "form-input", "upload", "zoom", "select"])
+};
+
+function positionedAt(position, commandNames) {
+  return Object.fromEntries(commandNames.map((name) => [name, position]));
+}
+
+function scrollTabIdPosition(rest, tabId) {
+  const isRepeated = skipsScrollAmount(rest) && Number(rest[1]) === tabId;
+  return isRef(rest[0]) || isRepeated ? 1 : 2;
+}
+
+function insertTabId(commandName, rest, tabId) {
+  const position = commandName === "scroll" ? scrollTabIdPosition(rest, tabId) : tabIdPositions[commandName];
+  if (tabId === undefined || position === undefined) return rest;
+  const before = Array.from({ length: position }, (_, index) => rest[index]);
+  const after = rest.slice(Number(rest[position]) === tabId ? position + 1 : position);
+  return [...before, String(tabId), ...after];
+}
+
 function buildRequest(args) {
-  const { positional, groupName, focus } = parseFlags(args);
+  const { positional, groupName, focus, tabId } = parseFlags(args);
   const [rawCommand, ...rest] = positional;
   const commandName = legacyCommandNames[rawCommand] || rawCommand;
   if (!commandName || commandName === "status") return { route: "/status", method: "GET" };
   const builder = commandBuilders[commandName];
-  const body = builder ? builder(rest) : { action: commandName };
+  if (!builder) throw usageError("unknown-command", { command: commandName, hint: "rode: node cli.cjs help" });
+  const body = withAbsoluteFiles(builder(insertTabId(commandName, rest, tabId)));
+  if (tabId !== undefined && commandName === "json") body.tabId = tabId;
   if (!commandsWithoutGroup.has(commandName)) {
     if (groupName && !body.groupName) body.groupName = groupName;
     if (focus && body.focus === undefined) body.focus = true;
@@ -397,84 +519,153 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// null quando não há ninguém na porta; lança quando não dá para saber, ou quando quem atende trava ou não é a ponte.
+async function readBridge() {
+  try {
+    const { body } = await sendRequest("GET", "/status");
+    if (!body || typeof body.connected !== "boolean") throw bridgeError("port-in-use");
+    return body;
+  } catch (error) {
+    if (error.code === "ECONNREFUSED") return null;
+    throw error;
+  }
+}
+
+// A ponte ainda conta como conectada por alguns segundos uma extensão que caiu; só o ping mostra que ela responde.
+async function readExtensionVersion() {
+  const { body } = await sendRequest("POST", "/command", { action: "ping", timeoutMs: answerLimitMs });
+  return body && body.version;
+}
+
 async function ensureReady(waitMs) {
-  let bridge = "running";
-  let status = await sendRequest("GET", "/status").catch(() => null);
-  if (!status) {
-    startBridge();
-    bridge = "started";
-  }
   const deadline = Date.now() + waitMs;
+  let bridge = "running";
+  let status = null;
+  const notReady = (error) => ({ ready: false, bridge, error, fix: bridgeFixes[error] });
   while (Date.now() < deadline) {
-    status = await sendRequest("GET", "/status").catch(() => null);
-    if (status && status.body && status.body.connected) return { ready: true, bridge };
-    await sleep(1000);
+    try {
+      status = await readBridge();
+      const version = status && status.connected ? await readExtensionVersion() : "";
+      if (version) return { ready: true, bridge, status, version };
+      if (!status && bridge === "running") {
+        startBridge();
+        bridge = "started";
+      }
+    } catch (error) {
+      if (bridgeFixes[error.code]) return notReady(error.code);
+    }
+    await sleep(250);
   }
-  return { ready: false, bridge, error: status ? "extension-disconnected" : "bridge-not-started" };
+  return notReady(status ? "extension-disconnected" : "bridge-not-started");
+}
+
+async function runStop() {
+  const notRunning = { status: 200, body: { ok: true, stopped: false, reason: "bridge-not-running" } };
+  if (!(await readBridge())) return notRunning;
+  const reply = await sendRequest("POST", "/shutdown", { stop: true }).catch(() => null);
+  if (reply && reply.status === 200) return reply;
+  // Outro stop pode ter chegado antes.
+  if (!reply && !(await readBridge())) return notRunning;
+  return {
+    status: 502,
+    body: { error: "bridge-outdated", hint: "a ponte no ar é de uma versão sem stop; encerre o processo node bridge.cjs (porta " + bridgePort + ") e rode start" }
+  };
+}
+
+async function runRestart() {
+  const stopped = await runStop();
+  if (stopped.body.error) return stopped;
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && await readBridge().catch(() => null)) await sleep(50);
+  return startResult(await runStart());
+}
+
+function startResult(body) {
+  return { status: body.ready ? 200 : 503, body };
 }
 
 async function runStart() {
   const readiness = await ensureReady(startWaitMs);
-  if (!readiness.ready) {
-    return {
-      ...readiness,
-      fix: readiness.error === "extension-disconnected"
-        ? "A ponte está no ar, mas a extensão não respondeu. Confira se o Chrome está aberto e se a extensão Ghostab está ativa em chrome://extensions (pasta " + __dirname + ")."
-        : "Não foi possível subir a ponte na porta 3939. Veja se outra aplicação usa essa porta."
-    };
-  }
-  const ping = await sendRequest("POST", "/command", { action: "ping" });
+  if (!readiness.ready) return readiness;
+  const { bridge, status, version } = readiness;
   const current = await sendRequest("POST", "/command", { action: "settings" });
+  const updateSteps = [
+    status.version !== projectVersion ? "restart" : "",
+    version !== projectVersion ? "reload" : ""
+  ].filter(Boolean);
   return {
-    ...readiness,
-    version: ping.body && ping.body.version,
+    ready: true,
+    bridge,
+    version,
+    ...(updateSteps.length ? { outdated: "código em disco é " + projectVersion + "; rode: " + updateSteps.map((step) => "node cli.cjs " + step).join(" e ") } : {}),
     settings: current.body && current.body.settings,
     guide: guidePath,
     nextStep: "Rode: node cli.cjs open <URL> --group \"<assunto>\""
   };
 }
 
-async function runCommand(request) {
-  const firstTry = await sendRequest(request.method, request.route, request.body).catch(() => null);
-  if (firstTry) return firstTry;
-  const readiness = await ensureReady(startWaitMs);
-  if (!readiness.ready) return { status: 503, body: readiness };
-  return sendRequest(request.method, request.route, request.body);
+async function readStatus() {
+  const body = await readBridge();
+  return body ? { status: 200, body } : { status: 503, body: { error: "bridge-not-running", connected: false, hint: "rode: node cli.cjs start" } };
 }
 
-function finish(result) {
-  console.log(JSON.stringify(result.body, null, 2));
-  if (result.status >= 400 || (result.body && result.body.error)) process.exit(1);
-}
-
-if (require.main === module) {
-  const commandLine = process.argv.slice(2);
-  const firstWord = legacyCommandNames[commandLine[0]] || commandLine[0];
-  if (firstWord === "help") {
-    console.log(fs.readFileSync(guidePath, "utf8"));
-  } else if (firstWord === "start") {
-    runStart()
-      .then((body) => finish({ status: body.ready ? 200 : 503, body: body.ready ? body : { ...body, error: body.error } }))
-      .catch((error) => {
-        console.error(JSON.stringify({ error: error.message }));
-        process.exit(1);
-      });
-  } else {
-    const request = buildRequest(commandLine);
-    if (request.body && request.body.localScript) {
-      runLocalScript(request.body.localScript, request.body.mode);
-    } else {
-      runCommand(request)
-        .then(finish)
-        .catch((error) => {
-          console.error(JSON.stringify({ error: error.message }));
-          process.exit(1);
-        });
-    }
+// Lança o que impediu a entrega. Depois de entregue, não dá para saber se o comando foi executado.
+async function sendCommand({ method, route, body }) {
+  try {
+    return await sendRequest(method, route, body);
+  } catch (error) {
+    if (undeliveredErrors.has(error.code)) throw error;
+    const problem = error.details || { error: "bridge-connection-lost", message: error.message };
+    return { status: 502, body: { ...problem, hint: "o comando pode ter sido executado; confira a página antes de repetir" } };
   }
 }
 
+async function runCommand(request) {
+  try {
+    return await sendCommand(request);
+  } catch (error) {
+    if (error.code !== "ECONNREFUSED") throw error;
+  }
+  const readiness = await ensureReady(startWaitMs);
+  return readiness.ready ? sendCommand(request) : { status: 503, body: readiness };
+}
+
+function finish(result) {
+  const body = result.body || (result.status >= 400 ? { error: "bridge-refused", status: result.status } : result.body);
+  console.log(JSON.stringify(body, null, 2));
+  if (result.status >= 400 || (body && body.error)) process.exitCode = 1;
+}
+
+function fail(error) {
+  console.log(JSON.stringify(error.details || { error: error.code || error.message, message: error.message }, null, 2));
+  process.exitCode = 1;
+}
+
+async function run(commandLine) {
+  const firstWord = legacyCommandNames[commandLine[0]] || commandLine[0];
+  if (firstWord === "help") {
+    console.log(fs.readFileSync(guidePath, "utf8"));
+    return;
+  }
+  const localCommands = { start: async () => startResult(await runStart()), stop: runStop, restart: runRestart };
+  if (Object.hasOwn(localCommands, firstWord)) {
+    finish(await localCommands[firstWord]());
+    return;
+  }
+  const request = buildRequest(commandLine);
+  if (request.body && request.body.localScript) {
+    runLocalScript(request.body.localScript, request.body.mode);
+    return;
+  }
+  finish(request.route === "/status" ? await readStatus() : await runCommand(request));
+}
+
+if (require.main === module) {
+  run(process.argv.slice(2)).catch(fail);
+}
+
 module.exports = {
+  commandNames: Object.keys(commandBuilders),
   buildRequest,
   parseFlags,
   normalizeLegacyPayload,
