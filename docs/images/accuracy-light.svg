@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 296" role="img" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif">
+<title>Acertos da versão 1.0.0 e da 1.1.0</title>
+<g font-size="14" fill="#1f2328"><circle cx="8" cy="12" r="6" fill="#7d8bb0"/><text x="21" y="17">Versão 1.0.0</text><circle cx="124" cy="12" r="7" fill="#c6613f"/><text x="138" y="17">Versão 1.1.0</text></g>
+<g><text x="0" y="57" font-size="14" font-weight="600" fill="#1f2328">Cliques e preenchimentos certos, em páginas montadas por sorteio</text>
+<path d="M40 78H393.9M625.1 78H650" stroke="#d1d9e0" stroke-width="2" stroke-linecap="round"/><path d="M441.9 78H625.1" stroke="#c6613f" stroke-width="3"/>
+<circle cx="441.9" cy="78" r="6" fill="#7d8bb0" stroke="#ffffff" stroke-width="2"/><circle cx="625.1" cy="78" r="8" fill="#c6613f" stroke="#ffffff" stroke-width="2"/>
+<text x="429.9" y="83" font-size="13" fill="#59636e" text-anchor="end">66%</text><text x="666" y="83" font-size="15" font-weight="700" fill="#1f2328">96%</text></g>
+<g><text x="0" y="121" font-size="14" font-weight="600" fill="#1f2328">Fluxos com Ant Design, MUI, Bootstrap, Quill, CodeMirror e React</text>
+<path d="M40 142H280.9" stroke="#d1d9e0" stroke-width="2" stroke-linecap="round"/><path d="M328.9 142H650" stroke="#c6613f" stroke-width="3"/>
+<circle cx="328.9" cy="142" r="6" fill="#7d8bb0" stroke="#ffffff" stroke-width="2"/><circle cx="650" cy="142" r="8" fill="#c6613f" stroke="#ffffff" stroke-width="2"/>
+<text x="316.9" y="147" font-size="13" fill="#59636e" text-anchor="end">47%</text><text x="666" y="147" font-size="15" font-weight="700" fill="#1f2328">100%</text></g>
+<g><text x="0" y="185" font-size="14" font-weight="600" fill="#1f2328">Checagens de ponta a ponta</text>
+<path d="M40 206H99.9" stroke="#d1d9e0" stroke-width="2" stroke-linecap="round"/><path d="M147.9 206H650" stroke="#c6613f" stroke-width="3"/>
+<circle cx="147.9" cy="206" r="6" fill="#7d8bb0" stroke="#ffffff" stroke-width="2"/><circle cx="650" cy="206" r="8" fill="#c6613f" stroke="#ffffff" stroke-width="2"/>
+<text x="135.9" y="211" font-size="13" fill="#59636e" text-anchor="end">18%</text><text x="666" y="211" font-size="15" font-weight="700" fill="#1f2328">100%</text></g>
+<g><text x="0" y="249" font-size="14" font-weight="600" fill="#1f2328">Sequências de teclas barradas num site só de leitura</text>
+<path d="M40 270H650" stroke="#c6613f" stroke-width="3"/>
+<circle cx="40" cy="270" r="6" fill="#7d8bb0" stroke="#ffffff" stroke-width="2"/><circle cx="650" cy="270" r="8" fill="#c6613f" stroke="#ffffff" stroke-width="2"/>
+<text x="28" y="275" font-size="13" fill="#59636e" text-anchor="end">0%</text><text x="666" y="275" font-size="15" font-weight="700" fill="#1f2328">100%</text></g>
+</svg>
