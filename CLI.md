@@ -1,6 +1,6 @@
 # Ghostab — referência da CLI
 
-Guia de comandos, códigos de erro e comportamento da interface de linha de comando do **Ghostab**.
+Guia de comandos, códigos de erro e comportamento da interface de linha de comando do **Ghostab**. Para dar os mesmos comandos à sua IA como ferramentas, pelo modo MCP, veja "Use com a sua IA" no [README](README.md#use-com-a-sua-ia).
 
 ## 1. Iniciar a ponte
 
@@ -69,7 +69,7 @@ Por padrão, o lote interrompe no primeiro erro informando qual passo falhou (`c
 | Leitura | `tree <tabId> [interactive]` · `find "<texto>" <tabId>` · `text <tabId>` · `read <tabId>` · `toasts <tabId>` |
 | Mouse | `click <texto\|ref_N\|x,y> <tabId> [double\|triple\|right]` · `hover <alvo> <tabId>` · `drag <origem> <destino> <tabId>` (texto, `ref_N` ou `x,y`) |
 | Teclado e campos | `fill <placeholder\|ref_N> <valor> <tabId> [human]` · `type <texto> <tabId> [human]` · `key <Enter\|Escape\|ctrl+a\|cmd+a> <tabId> [repetir]` |
-| Formulários | `form-input <ref_N> <valor> <tabId>` · `select <campo> <opção> <tabId> [search]` · `upload <arquivo> <ref_N> <tabId>` |
+| Formulários | `form-input <ref_N> <valor> <tabId>` · `select <campo\|ref_N> <opção> <tabId> [search]` · `upload <arquivo> <ref_N> <tabId>` |
 | Rolagem | `scroll <down\|up\|left\|right> [quantidade] [tabId]` · `scroll <ref_N> <tabId>` |
 | Espera | `wait <texto\|ms> <tabId>` (até 20000 ms) · `wait-for-network <tabId>` |
 | Captura | `screenshot <arquivo.png\|.jpg> <tabId>` · `zoom <arquivo.png> <x0,y0,x1,y1> <tabId>` · `screenshot-full <arquivo.png> <tabId>` · `record-start <tabId>` · `record-stop <arquivo.gif> <tabId>` |
@@ -87,17 +87,20 @@ O `settings reset` restaura a aparência e mantém as listas de sites e os atalh
 
 | Erro | Causa | Ação recomendada |
 |---|---|---|
-| `element-not-found`, `field-not-found` | Nenhum elemento ou campo visível correspondeu ao texto, placeholder ou seletor, nem depois de cerca de 1 segundo de espera | Consulte `find` ou `tree interactive` e utilize o `ref_N`, ou aguarde com `wait`. |
-| `select-not-found`, `option-not-found` | Nenhum seletor tem esse nome, ou ele não tem a opção pedida (`availableOptions` traz até 50 nomes); a lista é fechada | Use um dos nomes ou, numa lista longa, acrescente `search`. |
+| `element-not-found`, `field-not-found`, `origin-not-found`, `destination-not-found` | Nenhum elemento ou campo visível correspondeu ao texto, placeholder ou seletor, nem depois de cerca de 1 segundo de espera | Consulte `find` ou `tree interactive` e utilize o `ref_N`, ou aguarde com `wait`. |
+| `select-not-found` | Nenhuma lista nativa ou do Ant Design tem esse nome | Ache a lista com `find`. Se for de outra biblioteca, clique nela e depois na opção. |
+| `option-not-found` | A lista não tem a opção pedida (`availableOptions` traz até 50 nomes); a do Ant Design é fechada | Use um dos nomes ou, numa lista longa do Ant Design, acrescente `search`. |
 | `element-obscured` | Nenhum ponto do alvo está livre, mesmo depois de rolar até ele (`obscuredBy` informa o que está por cima) | Feche o modal, menu ou overlay (`key Escape`) antes de clicar novamente. |
 | `page-error` | O seletor é inválido ou a página quebrou a busca (`message` traz o motivo) | Corrija o seletor ou use `find` e o `ref_N`. |
 | `element-not-visible` | O campo ou elemento existe, mas está escondido | Abra a seção, aba ou modal que o contém. |
-| `element-disabled` | O botão ou controle continuou desabilitado ou ignorando o ponteiro; nada foi clicado | Preencha o que falta na página ou aguarde com `wait`. |
+| `element-disabled` | O botão, o controle ou a opção da lista continuou desabilitado ou ignorando o ponteiro; nada foi clicado nem escolhido | Preencha o que falta na página ou aguarde com `wait`. |
 | `field-not-editable` | O campo está desabilitado ou só de leitura (`reason` informa qual), ou não há campo de texto em foco para o `type`; nada foi digitado | Libere o campo, clique nele antes do `type` ou escolha outro alvo. |
 | `point-outside-viewport` | A coordenada do clique está fora da área visível | Clique pelo `ref_N` ou pelo texto, que rolam até o alvo, ou role a página antes. |
 | `invalid-value` | O campo não aceita esse valor, como uma data fora do formato, e ficou como estava; em `settings`, a preferência só aceita `on` e `off` | Use o formato indicado em `hint`. |
 | `js-exception` | O código do `js` lançou um erro (`message` traz qual) | Corrija o código. |
 | `drag-targets-not-visible-together` | Origem e destino não cabem juntos na área visível | Role a página ou reduza o zoom antes de arrastar. |
+| `invalid-url` | O endereço não começa com `http://` ou `https://` | Use o endereço completo. |
+| `no-history` | Não há página anterior ou seguinte nessa aba | Vá direto à URL com `navigate`. |
 | `invalid-region` | Região do `zoom` incompleta ou invertida | Use `x0,y0,x1,y1` com `x1 > x0` e `y1 > y0`. |
 | `invalid-tab-id`, `invalid-number`, `unknown-command` | Argumento inválido, recusado antes de agir em qualquer aba | Corrija o comando; `help` lista a sintaxe. |
 | `invalid-step` | Um passo do lote não tem uma `action` válida (`step` diz qual, e nada foi executado), ou é `batch` ou `reload`, que não valem dentro de um lote | Corrija o passo. |
@@ -109,12 +112,16 @@ O `settings reset` restaura a aparência e mantém as listas de sites e os atalh
 | `page-navigated`, `page-navigating` | A página mudou durante o comando; o que faltava dele (clique, teclas ou texto) não foi feito na página nova | Confira a página nova com `screenshot` ou `tree` antes de repetir. |
 | `host-protected` | O domínio da página, ou do `iframe` em que a ação cairia, está na lista `protectedHosts` (somente leitura) | Cliques e digitação são bloqueados nesse host por configuração. |
 | `no-tab` | O `tabId` informado não existe ou foi fechado | Liste com `tabs` ou abra uma nova aba com `open`. |
-| `tab-not-created-by-bridge`, `last-tab-in-window` | O `close` só fecha abas abertas pelo Ghostab, e não a última da janela | Deixe a aba aberta ou use `detach`. |
+| `tab-not-created-by-bridge`, `last-tab-in-window` | O `close` só fecha abas abertas pelo Ghostab, e não a última da janela | Deixe a aba aberta. |
 | `tab-not-closed` | A página segurou o fechamento, por exemplo com uma pergunta de saída, num `close` sem o depurador | Repita sem `"cdp": false` ou responda à pergunta no Chrome. |
 | `login-not-completed` | O login automático não concluiu a autenticação | Autentique manualmente na aba aberta. |
 | `timeout`, `timed-out`, `network-timeout` | Condição de espera não satisfeita dentro do limite | Verifique a tela com `screenshot` ou ajuste `timeoutMs`. |
 | `timed-out-in-extension` | O tempo limite venceu na extensão | Com `executed: false`, nada foi feito e dá para repetir. Sem ele, a ação já tinha começado: confira a página com `screenshot` ou `tree`. |
-| `upload-file-invalid-or-not-allowed` | Arquivo inexistente, fora das pastas permitidas, em diretório oculto ou com nome bloqueado (`.env`, `.key`, `token`, etc.) | Mova o arquivo para uma pasta liberada ou ajuste `GHOSTAB_DIRS`. |
+| `image-path-not-allowed` | O destino do print ou do GIF não está numa pasta liberada, ou não termina em `.png`, `.jpg` ou `.gif` | Use uma das pastas que `hint` lista ou ajuste `GHOSTAB_DIRS`. |
+| `upload-file-invalid-or-not-allowed` | Arquivo inexistente, fora das pastas permitidas (`hint` lista quais são), em diretório oculto ou com nome bloqueado (`.env`, `.key`, `token`, etc.) | Mova o arquivo para uma pasta liberada ou ajuste `GHOSTAB_DIRS`. |
+| `file-input-not-found` | A página não tem campo de arquivo, ou o alvo indicado não é um | Abra a parte da tela que pede o arquivo ou indique o campo. |
+| `not-recording` | Não há gravação em andamento nessa aba | Comece a gravação antes de terminar. |
+| `invalid-pattern` | A expressão regular do `console` é inválida | Corrija `pattern`. |
 | `bridge-not-running` | O `status` encontrou a ponte parada | Rode `node cli.cjs start`. |
 | `bridge-not-started`, `bridge-not-responding`, `port-in-use` | A ponte não subiu, travou, ou quem responde na porta é outra aplicação | Siga o campo `fix` da resposta. |
 | `bridge-unreachable` | O sistema não deixou a CLI falar com a ponte, que pode estar no ar; é o que acontece dentro de um sandbox | Rode fora do sandbox ou, no Claude Code, ligue `sandbox.network.allowLocalBinding`. |
@@ -124,12 +131,13 @@ O `settings reset` restaura a aparência e mantém as listas de sites e os atalh
 
 ## 6. Comportamento e limites
 
-- **Coordenadas em pixels de CSS:** `screenshot`, `find`, `tree` e `click x,y` usam o mesmo sistema de coordenadas em pixels de CSS.
+- **Coordenadas em pixels de CSS:** `screenshot`, `find`, `tree` e `click x,y` usam o mesmo sistema de coordenadas em pixels de CSS. Quando a imagem sai em outra escala, como um `zoom` em tela de alta resolução, a resposta traz `cssPerPixel`: multiplique por ele a posição lida na imagem e, num recorte, some o canto `x0,y0`. No print da página inteira, desconte a rolagem para chegar ao ponto de `click x,y`.
 - **Troca de página:** se o comando anterior deixou outra página a caminho, os que leem a página ou agem nela esperam por ela, até 10 segundos. Quando a troca só começa depois da resposta de uma API, use `wait "<texto>"`.
 - **Alvo por texto:** maiúsculas, acentos e espaços repetidos não contam. Vence o texto igual ao pedido, depois o que o contém em palavras inteiras e, só se não houver outro, o que contém parte de uma palavra; "Pedido 1" nunca acerta o "Pedido 10". Entre iguais, vence o que está à vista e habilitado.
 - **Espera pelo alvo:** antes de clicar ou preencher, o Ghostab aguarda até cerca de 1 segundo o elemento aparecer e mais 1 segundo ele parar de se mover e ficar habilitado, e procura nele um ponto que receba o clique. Se não houver, rola o alvo para o centro e tenta mais uma vez, o que resolve painéis com rolagem própria e cabeçalhos fixos. Com o ponteiro já no lugar, confere de novo se o alvo continua ali antes de clicar.
 - **Preenchimento:** `fill` troca o conteúdo do primeiro campo visível com aquele placeholder, só digita depois de confirmar o foco e devolve em `value` o que ficou no campo. Se o campo estiver coberto, ele recebe o foco sem clique e a resposta traz `obscuredBy`. Em `select`, data, hora, cor e caixas de seleção o valor é gravado direto (data no formato `2026-12-31`). O `type` sem alvo digita no campo em foco e é recusado quando não há um. Num código dividido em caixas, basta mandar o texto inteiro para a primeira.
-- **Select do Ant Design:** o `select` rola a lista até achar a opção e prefere o nome exato ao que só contém o texto pedido. Em listas com centenas de opções, `search` é mais rápido.
+- **Listas:** o `select` escolhe em listas nativas e do Ant Design. Nas nativas vale o nome que aparece ou, se nenhum combinar, o valor interno da opção. Nas do Ant Design ele rola até achar a opção e prefere o nome exato ao que só contém o texto pedido; com centenas de opções, `search` é mais rápido.
+- **Console e rede:** `total` diz quantos registros há. No JSON, `"limit": 20` traz só os 20 últimos.
 - **Avisos na tela:** `toasts` lê as notificações e mensagens do Ant Design e, das outras bibliotecas, o que está visível, flutua sobre a página e se anuncia como `alert` ou `status`.
 - **Diálogos nativos (`alert`, `confirm`, `prompt`):** `alert` é aceito automaticamente; `confirm` e `prompt` são recusados por padrão e relatados no campo `dialogs`. Para aceitar explicitamente, passe `"onDialog": "accept"` no payload JSON. O aceite vale só para a aba e até o comando seguinte nela; num `batch`, para todos os passos. A pergunta de saída de um formulário não salvo também é aceita, ao navegar e no `close`: o que não foi salvo se perde.
 - **Espera por texto:** `wait "<texto>"` só aceita o que está na página atual, não na que está saindo, inclusive dentro de componentes.
@@ -140,6 +148,6 @@ O `settings reset` restaura a aparência e mantém as listas de sites e os atalh
 - **Ociosidade do CDP:** por padrão, a sessão de depuração é desconectada após 1 minuto sem comandos e reanexada automaticamente no comando seguinte (reiniciando os buffers de console e rede). Os `ref_N` continuam valendo enquanto a página não navegar. A numeração não recomeça na mesma aba, nem depois de um `reload`: um `ref_N` antigo falha em vez de apontar para outro elemento.
 - **Paralelismo:** cada aba executa um comando por vez; abas diferentes andam em paralelo, então dois agentes podem trabalhar ao mesmo tempo. O `detach-all` pula as abas com comando em andamento e as lista em `busyTabs`. Quando um comando estoura o tempo, a aba é liberada assim que ele para, ou em 5 segundos.
 - **Um Chrome por vez:** se a extensão estiver ativa em dois perfis, os comandos se dividem entre eles. Deixe-a ligada em um só.
-- **Sem repetição:** a CLI só reenvia um comando quando a ponte não estava no ar. Se o tempo vencer ou o cliente for encerrado (`Ctrl+C`), um comando que ainda esperava a vez não é executado e o `batch` para no passo em andamento.
+- **Sem repetição:** a CLI só reenvia um comando quando a ponte não estava no ar. Se o tempo vencer ou o cliente for encerrado (`Ctrl+C`), um comando que ainda esperava a vez não é executado, e o que já tinha começado para em cerca de 1 segundo. O que ele já fez na página fica.
 - **Atalhos de edição:** `ctrl` ou `cmd` com `a`, `c`, `x`, `v` e `z` funcionam em qualquer sistema. Copiar, recortar e colar usam a sua área de transferência.
 - **Escopo:** não opera dentro de `iframe` nem em janelas nativas do sistema operacional (para envio de arquivos, utilize `upload`).

@@ -17,7 +17,7 @@ const deadlineMarginMs = 250;
 const lateLoadMs = 2000;
 const closeLimitMs = 5000;
 const aliveLimitMs = 1000;
-const pageHelpersVersion = 4;
+const pageHelpersVersion = 5;
 
 function isTestGroup(title) {
   const text = String(title || "");
@@ -66,7 +66,7 @@ function waitLimit(message, defaultMs) {
   return deadline ? Math.max(1, Math.min(wanted, deadline - Date.now() - deadlineMarginMs)) : wanted;
 }
 
-const actionsUsingRefs = new Set(["click", "hover", "fill", "type", "scroll", "form-input", "upload"]);
+const actionsUsingRefs = new Set(["click", "hover", "fill", "type", "select", "scroll", "form-input", "upload"]);
 
 function refsIn(message, action) {
   if (!message) return [];
@@ -303,7 +303,7 @@ async function handleAction(message) {
     return { tabId: tab.id, ...res };
   }
   if (action === "select") {
-    return selectAntdOption(message);
+    return selectOption(message);
   }
   if (action === "toasts") {
     return readToastsInTab(message);
@@ -555,6 +555,8 @@ async function locateAndClick(message, spec, label, options, guard) {
     target = await locateReachable(message, spec, true, label);
     if (!target || target.error) return target || { error: "click-failed" };
     await waitForCursor(message, target.durationMs);
+    // Uma lista nativa se abre fora da página, onde não há o que clicar: a opção é escolhida direto nela.
+    if (spec.isList && target.tag === "select") return { isNative: true, ...target };
     const isOnTarget = async () => {
       const { isOnTarget: isThere, obscuredBy } = await checkTarget(message, target);
       cover = obscuredBy;
@@ -594,6 +596,7 @@ function screenshotOptions(message) {
     format: wantsJpeg ? "jpeg" : "png",
     quality: Number(message.quality) || 0.8,
     scale: Number(message.scale) || 1,
+    maxSide: Number(message.maxSide) || Infinity,
     region: hasRegion ? message.region.map(Number) : null,
     nativeResolution: Boolean(message.nativeResolution)
   };
@@ -652,10 +655,11 @@ async function openInGroup(url, name, { tabId, attach = false, focus = false, on
   return { windowId: tab.windowId, tabId: tab.id, groupId, title: name, url, reused: false };
 }
 
-async function waitForTabLoad(tabId, timeoutMs, afterNavigation) {
+async function waitForTabLoad(tabId, timeoutMs, afterNavigation, context) {
   const start = Date.now();
   let sawLoading = !afterNavigation;
   while (Date.now() - start < timeoutMs) {
+    stopIfExpired(context);
     const tab = await getExistingTab(tabId);
     if (!tab) return false;
     if (tab.status === "loading") {
@@ -695,7 +699,7 @@ async function navigateTab(message) {
 }
 
 async function waitForArrival(message, tabId, url) {
-  const loaded = await waitForTabLoad(tabId, waitLimit(message, 15000), true);
+  const loaded = await waitForTabLoad(tabId, waitLimit(message, 15000), true, message.context);
   const autoLoginResult = message.autoLogin !== false ? await recoverLoginIfNeeded(message, tabId, url) : null;
   return {
     ...(loaded ? {} : { stillLoading: true }),
@@ -718,7 +722,7 @@ async function recoverLoginIfNeeded(message, tabId, targetUrl) {
   const current = await getExistingTab(tabId);
   if (current && current.url !== targetUrl && /^https?:\/\//.test(targetUrl)) {
     await chrome.tabs.update(tabId, { url: targetUrl });
-    await waitForTabLoad(tabId, waitLimit(message, 15000), true);
+    await waitForTabLoad(tabId, waitLimit(message, 15000), true, context);
   }
   return { ok: true, reloggedIn: true, attempts: loginResult.attempts };
 }
@@ -871,18 +875,23 @@ async function locateReachable(message, spec, withClick, label, key) {
 }
 
 async function waitInTab(message) {
+  const { context } = message;
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
   const text = message.text ? String(message.text) : "";
   const selector = message.selector ? String(message.selector) : "";
   if (message.ms) {
     const waitedMs = Math.max(0, Math.min(maxFixedWaitMs, Number(message.ms) || 0));
-    await sleep(waitedMs);
+    const endsAt = Date.now() + waitedMs;
+    while (Date.now() < endsAt) {
+      stopIfExpired(context);
+      await sleep(Math.min(100, endsAt - Date.now()));
+    }
     return { ok: true, tabId: tab.id, waitedMs };
   }
   const limitMs = waitLimit(message, 12000);
   if (!text && !selector) {
-    const loaded = await waitForTabLoad(tab.id, limitMs);
+    const loaded = await waitForTabLoad(tab.id, limitMs, false, context);
     const current = await getExistingTab(tab.id);
     if (!current) return { error: "no-tab", tabId: tab.id };
     return { ok: true, tabId: tab.id, url: current.url, ...(loaded ? {} : { stillLoading: true }) };
@@ -891,6 +900,7 @@ async function waitInTab(message) {
   let lastProblem = "";
   let foundAt = 0;
   while (Date.now() < deadline) {
+    stopIfExpired(context);
     lastProblem = "";
     // Uma navegação no meio da espera derruba o script injetado; é só tentar de novo na página nova.
     const present = await callPage(tab.id, "isPresent", { text, selector }).catch(replyFor);
@@ -1343,6 +1353,7 @@ async function screenshotTab(message) {
   let base64 = "";
   let usedCdp = false;
   let dimensions = {};
+  let resizedScale = 0;
   try {
     if (message.delayMs) await sleep(Number(message.delayMs) || 0);
     await Promise.race([waitForPaint(tab.id), sleep(paintSettleLimitMs + 500)]);
@@ -1351,6 +1362,7 @@ async function screenshotTab(message) {
       base64 = shot.imageBase64 || "";
       if (!base64) return { error: "screenshot-no-response", tabId: tab.id };
       dimensions = { format: shot.format, width: shot.width, height: shot.height, resize: shot.resize };
+      resizedScale = shot.cssPerPixel;
       usedCdp = true;
     } else {
       base64 = await captureInFront(tab);
@@ -1359,10 +1371,13 @@ async function screenshotTab(message) {
     await chrome.tabs.sendMessage(tab.id, { action: "cursor-capture-end" }).catch(() => {});
   }
   const current = await getExistingTab(tab.id);
-  const viewportSize = await runInTab(tab.id, () => ({
+  const { devicePixelRatio = 1, ...viewportSize } = await runInTab(tab.id, () => ({
     innerWidth: window.innerWidth,
-    innerHeight: window.innerHeight
-  })).catch(() => null);
+    innerHeight: window.innerHeight,
+    devicePixelRatio: window.devicePixelRatio
+  })).catch(() => null) || {};
+  // Quantos pixels de CSS vale um da imagem. A que não foi redimensionada está em pixels da tela.
+  const cssPerPixel = Number((resizedScale || 1 / devicePixelRatio).toFixed(4));
   return {
     ok: true,
     cdp: usedCdp,
@@ -1371,8 +1386,9 @@ async function screenshotTab(message) {
     windowId: tab.windowId,
     url: current ? current.url : "",
     title: current ? current.title : "",
-    ...(viewportSize || {}),
+    ...viewportSize,
     ...dimensions,
+    ...(cssPerPixel === 1 ? {} : { cssPerPixel }),
     imageBase64: base64
   };
 }
@@ -1393,27 +1409,34 @@ async function readNetworkInTab(message) {
   if (!hasCdp()) return { error: "cdp-unavailable" };
   const filter = String(message.filter || "");
   const clear = Boolean(message.clear);
-  const cdp = cdpReadNetwork(tab.id, filter, clear);
+  const cdp = cdpReadNetwork(tab.id, filter, clear, message.limit);
   if (cdp) return { tabId: tab.id, channel: "network", ...cdp };
   return { tabId: tab.id, channel: "network", available: false, source: "cdp", total: 0, items: [] };
 }
 
-async function selectAntdOption(message) {
+async function selectOption(message) {
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
   const option = String(message.option || "");
   if (!option) return { error: "option-required" };
   await focusIfRequested(tab, message.focus);
   const guard = await startActing(message, tab.id);
-  const fieldSpec = { selector: message.selector, selectField: message.field || message.placeholder };
+  const { ref, selector, field: name, placeholder } = message;
+  const fieldSpec = { ref, selector, selectField: name || placeholder, isList: true };
   const field = await locateAndClick(message, fieldSpec, "Abrindo seletor", {}, guard);
   if (field.error === "element-not-found") return { error: "select-not-found" };
   if (field.error) return field;
-  await sleep(280);
-  if (message.search) await searchOption(message, option, field.cdp, guard);
-  const chosen = await locateAndClick(message, { option }, "Selecionando", {}, guard);
-  // Sem a opção, a lista aberta ficaria por cima do resto da página.
-  if (chosen.error || !message.keepOpen) await closeOpenSelect(tab.id);
+  if (field.isNative) return { tabId: tab.id, cdp: false, option: (await actInPage(guard, tab.id, "fillTarget", option)).option };
+  // Cada procura põe em message.page a página da vez; esta é a que tem a lista aberta.
+  const { page } = message;
+  const choose = async () => {
+    await sleep(280);
+    if (message.search) await searchOption(message, option, field.cdp, guard);
+    return locateAndClick(message, { option }, "Selecionando", {}, guard);
+  };
+  const chosen = await choose().catch(replyFor);
+  // Sem a opção, ou com a escolha cancelada no meio, a lista aberta ficaria por cima do resto da página.
+  if (chosen.error || !message.keepOpen) await closeOpenSelect(tab.id, page);
   return chosen.error ? chosen : { tabId: tab.id, cdp: field.cdp, option: chosen.text };
 }
 
@@ -1430,11 +1453,12 @@ async function searchOption(message, option, cdp, guard) {
   await sleep(300);
 }
 
-async function closeOpenSelect(tabId) {
+async function closeOpenSelect(tabId, page) {
   await sleep(120);
   const stillOpen = await runInTab(tabId, () => Boolean(document.querySelector(".ant-select-open"))).catch(() => false);
-  // Com a lista já fechada, o Escape iria para o modal em volta e fecharia o formulário.
-  if (!stillOpen) return;
+  const hasChangedPage = isLeavingPage(await getExistingTab(tabId)) || (hasCdp() && pageMark(tabId) !== page);
+  // Com a lista já fechada, o Escape iria para o modal em volta e fecharia o formulário; com a página trocada, para a nova.
+  if (!stillOpen || hasChangedPage) return;
   if (hasCdp()) await cdpKey(tabId, "Escape", 0).catch(() => {});
   await runInTab(tabId, () => {
     const openSelectInput = document.querySelector(".ant-select-open input");
@@ -1533,7 +1557,9 @@ async function runBatch(message) {
     results.push({ action: stepAction, ...output });
     batchTabId ??= output.tabId;
     if (output.error) failed += 1;
-    if (output.error && message.continueOnError !== true) {
+    // Sem a aba que este open criaria, os passos seguintes cairiam em outra.
+    const hasNoTab = stepAction === "open" && !batchTabId;
+    if (output.error && (hasNoTab || message.continueOnError !== true)) {
       error = "step " + results.length + " (" + stepAction + "): " + output.error;
       break;
     }
@@ -1602,7 +1628,7 @@ async function navigateHistory(message, vector) {
   } catch (error) {
     return { error: "no-history", tabId: tab.id };
   }
-  await waitForTabLoad(tab.id, waitLimit(message, 15000), true);
+  await waitForTabLoad(tab.id, waitLimit(message, 15000), true, message.context);
   const updatedTab = await getExistingTab(tab.id);
   return {
     tabId: tab.id,

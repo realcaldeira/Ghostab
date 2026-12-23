@@ -174,7 +174,7 @@ function explainFailure(error) {
 }
 
 // A ponte responde na hora, menos a um comando, que pode levar o tempo que ela dá à extensão.
-function sendRequest(method, route, body) {
+function sendRequest(method, route, body, signal) {
   const timeout = answerLimitMs + (route === "/command" ? commandTimeoutMs(body) : 0);
   return new Promise((resolve, reject) => {
     const payload = body ? Buffer.from(JSON.stringify(body), "utf8") : null;
@@ -183,7 +183,7 @@ function sendRequest(method, route, body) {
       headers["content-type"] = "application/json; charset=utf-8";
       headers["content-length"] = String(payload.length);
     }
-    const request = http.request({ host: bridgeHost, port: bridgePort, method, path: route, headers, timeout }, (response) => {
+    const request = http.request({ host: bridgeHost, port: bridgePort, method, path: route, headers, timeout, signal }, (response) => {
       const chunks = [];
       response.on("data", (chunk) => chunks.push(chunk));
       response.on("end", () => {
@@ -430,7 +430,7 @@ const commandBuilders = {
   "detach-all": () => ({ action: "detach-all" }),
   select: (rest) => ({
     action: "select",
-    field: rest[0],
+    ...(isRef(rest[0]) ? { ref: rest[0] } : { field: rest[0] }),
     option: rest[1],
     tabId: tabIdFrom(rest[2]),
     search: word(rest[3]) === "search"
@@ -610,9 +610,9 @@ async function readStatus() {
 }
 
 // Lança o que impediu a entrega. Depois de entregue, não dá para saber se o comando foi executado.
-async function sendCommand({ method, route, body }) {
+async function sendCommand({ method, route, body, signal }) {
   try {
-    return await sendRequest(method, route, body);
+    return await sendRequest(method, route, body, signal);
   } catch (error) {
     if (undeliveredErrors.has(error.code)) throw error;
     const problem = error.details || { error: "bridge-connection-lost", message: error.message };
@@ -666,9 +666,13 @@ if (require.main === module) {
 
 module.exports = {
   commandNames: Object.keys(commandBuilders),
+  guidePath,
   buildRequest,
   parseFlags,
   normalizeLegacyPayload,
   normalizeGroupName,
-  targetFromArgument
+  targetFromArgument,
+  withAbsoluteFiles,
+  runCommand,
+  runStart
 };

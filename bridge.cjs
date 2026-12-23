@@ -1,3 +1,4 @@
+const { spawnSync } = require("child_process");
 const fs = require("fs");
 const http = require("http");
 const os = require("os");
@@ -20,10 +21,19 @@ function parseExtraDirs(rawValue, platform = process.platform) {
     .filter(Boolean);
 }
 
+// No macOS quem diz a pasta temporária é o TMPDIR, que um cliente MCP pode não passar adiante e um sandbox troca.
+function macTemporaryDirs() {
+  const { stdout } = spawnSync("getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" });
+  return stdout ? [path.resolve(stdout.trim())] : [];
+}
+
 function buildAllowedImageDirs(extraDirs, platform = process.platform) {
   const dirs = [path.resolve(os.tmpdir())];
   if (platform !== "win32") {
     dirs.push("/tmp");
+  }
+  if (platform === "darwin") {
+    dirs.push(...macTemporaryDirs());
   }
   for (const dir of extraDirs) {
     dirs.push(path.resolve(dir));
@@ -278,11 +288,15 @@ function prepareCommandFiles(command) {
   let imagePath = null;
   if ((command.action === "screenshot" || command.action === "record-stop") && command.file) {
     imagePath = allowedImagePath(command.file);
-    if (!imagePath) return { error: "image-path-not-allowed" };
+    if (!imagePath) {
+      return { error: "image-path-not-allowed", hint: "termine em .png, .jpg ou .gif, numa das pastas liberadas: " + allowedImageDirs.join(", ") };
+    }
   }
   if (command.action === "upload") {
     const files = validateUploadFiles(command.files || command.file);
-    if (!files) return { error: "upload-file-invalid-or-not-allowed" };
+    if (!files) {
+      return { error: "upload-file-invalid-or-not-allowed", hint: "use um arquivo que exista, sem nome de segredo, numa das pastas liberadas: " + allowedUploadDirs.join(", ") };
+    }
     command.files = files;
     delete command.file;
   }
@@ -411,7 +425,7 @@ function handleCommand(request, response) {
     const preps = [command, ...steps].map((item) => (hasAction(item) ? prepareCommandFiles(item) : { error: "invalid-step" }));
     const refused = preps.findIndex((prep) => prep.error);
     if (refused >= 0) {
-      sendJson(response, 400, { error: preps[refused].error, ...(refused ? { step: refused } : {}) });
+      sendJson(response, 400, { ...preps[refused], ...(refused ? { step: refused } : {}) });
       return;
     }
     const imagePath = preps[0].imagePath;

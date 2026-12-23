@@ -1,7 +1,10 @@
 const axInteractiveRoles = new Set([
   "button", "link", "textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "slider", "spinbutton",
-  "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option", "treeitem", "listbox", "PopUpButton", "ToggleButton"
+  "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option", "treeitem", "listbox", "PopUpButton", "ToggleButton",
+  "Date", "InputTime", "DateTime", "ColorWell"
 ]);
+// Campos que o navegador monta com partes dele, como o dia, o mês e o botão do calendário. Quem se preenche é o campo inteiro.
+const composedInputTypes = new Set(["date", "time", "datetime-local", "month", "week", "number"]);
 const axFlattenedRoles = new Set([
   "generic", "none", "presentation", "RootWebArea", "strong", "emphasis", "time", "code", "mark",
   "subscript", "superscript", "Abbr", "Ruby", "Pre", "Section", "LayoutTable", "LayoutTableRow", "LayoutTableCell"
@@ -17,6 +20,10 @@ const axRoleSynonyms = {
   radio: ["radio", "opcao"],
   tab: ["aba", "tab"],
   menuitem: ["menu", "item"],
+  Date: ["data", "date"],
+  InputTime: ["hora", "horario", "time"],
+  DateTime: ["data", "hora", "mes", "semana", "date", "time"],
+  ColorWell: ["cor", "color"],
   image: ["imagem", "icone", "image", "icon"],
   heading: ["titulo", "cabecalho", "heading"]
 };
@@ -183,8 +190,18 @@ async function readAxModel(tabId) {
     sendCdp(tabId, "Accessibility.getFullAXTree", {}),
     captureLayout(tabId)
   ]);
-  const nodes = axTree.nodes || [];
-  const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+  const byId = new Map((axTree.nodes || []).map((node) => [node.nodeId, node]));
+  const dropInside = (node) => {
+    for (const child of (node.childIds || []).map((id) => byId.get(id)).filter(Boolean)) {
+      byId.delete(child.nodeId);
+      dropInside(child);
+    }
+  };
+  for (const node of byId.values()) {
+    const box = layout.byBackendNode.get(node.backendDOMNodeId);
+    if (box && composedInputTypes.has(box.inputType)) dropInside(node);
+  }
+  const nodes = Array.from(byId.values());
   const byBackendNode = new Map();
   for (const node of nodes) {
     if (node.backendDOMNodeId && !byBackendNode.has(node.backendDOMNodeId)) byBackendNode.set(node.backendDOMNodeId, node);

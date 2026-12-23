@@ -609,8 +609,9 @@ async function cdpScreenshot(tabId, fullPage, options) {
   const format = config.format === "jpeg" ? "jpeg" : "png";
   const scale = Math.max(0.1, Math.min(1, Number(config.scale) || 1));
   const region = Array.isArray(config.region) ? config.region : null;
-  if (!region && format === "png" && scale === 1 && Math.abs(dpr - 1) < 0.01) return original;
-  const plan = { dpr, format, scale, region, quality: Number(config.quality) || 0.8 };
+  const { maxSide = Infinity } = config;
+  if (!region && format === "png" && scale === 1 && maxSide === Infinity && Math.abs(dpr - 1) < 0.01) return original;
+  const plan = { dpr, format, scale, maxSide, region, quality: Number(config.quality) || 0.8 };
   const resized = await Promise.race([
     resizeImage(original.imageBase64, plan).catch(() => null),
     new Promise((resolve) => setTimeout(() => resolve(null), resizeTimeoutMs))
@@ -629,7 +630,7 @@ async function resizeImage(base64, plan) {
       height: (region[3] - region[1]) * plan.dpr
     }
     : { x: 0, y: 0, width: bitmap.width, height: bitmap.height };
-  const factor = (region ? 1 : 1 / plan.dpr) * plan.scale;
+  const factor = Math.min((region ? 1 : 1 / plan.dpr) * plan.scale, plan.maxSide / Math.max(crop.width, crop.height));
   const width = Math.max(1, Math.round(crop.width * factor));
   const height = Math.max(1, Math.round(crop.height * factor));
   if (width > maxImageSide || height > maxImageSide) {
@@ -649,9 +650,12 @@ async function resizeImage(base64, plan) {
     imageBase64: bytesToBase64(new Uint8Array(await blob.arrayBuffer())),
     format: plan.format,
     width,
-    height
+    height,
+    cssPerPixel: 1 / (plan.dpr * factor)
   };
 }
+
+const lastOf = (items, limit) => (Number(limit) > 0 ? items.slice(-Number(limit)) : items);
 
 function cdpReadConsole(tabId, clear, options) {
   const session = cdpSessions.get(tabId);
@@ -667,15 +671,14 @@ function cdpReadConsole(tabId, clear, options) {
     }
     items = items.filter((item) => regex.test(item.text));
   }
-  if (Number(config.limit) > 0) items = items.slice(-Number(config.limit));
   if (clear) {
     session.console.length = 0;
     session.consoleAll.length = 0;
   }
-  return { available: true, source: "cdp", total: items.length, items };
+  return { available: true, source: "cdp", total: items.length, items: lastOf(items, config.limit) };
 }
 
-function cdpReadNetwork(tabId, filter, clear) {
+function cdpReadNetwork(tabId, filter, clear, limit) {
   const session = cdpSessions.get(tabId);
   if (!session) return null;
   let items = Array.from(session.network);
@@ -687,7 +690,7 @@ function cdpReadNetwork(tabId, filter, clear) {
     session.network.length = 0;
     session.networkById.clear();
   }
-  return { available: true, source: "cdp", total: items.length, items };
+  return { available: true, source: "cdp", total: items.length, items: lastOf(items, limit) };
 }
 
 async function cdpResponseBody(tabId, requestId) {

@@ -1,4 +1,4 @@
-if (!window.__ghostabPage || window.__ghostabPage.version !== 4) {
+if (!window.__ghostabPage || window.__ghostabPage.version !== 5) {
   const elementByRef = new Map();
   const closedRoots = new WeakMap();
   const dragOffsets = new Map();
@@ -530,17 +530,25 @@ if (!window.__ghostabPage || window.__ghostabPage.version !== 4) {
     return best >= minLevel ? elements.filter((el, position) => levels[position] === best) : [];
   };
 
-  const antdSelectLabel = (el) => {
+  // O rótulo de uma lista, sem as opções quando ela está dentro dele.
+  const listLabel = (el) => {
     const item = el.closest(".ant-form-item");
-    const label = item ? item.querySelector("label") : null;
-    return label ? label.textContent : "";
+    const [label = item && item.querySelector("label")] = el.labels || [];
+    if (!label) return "";
+    const copy = label.cloneNode(true);
+    for (const list of copy.querySelectorAll("select")) list.remove();
+    return copy.textContent;
   };
 
-  const antdSelects = (field) => named(Array.from(document.querySelectorAll(".ant-select")).filter(isVisible), field, (el) => {
-    const input = el.querySelector("input");
-    const placeholder = el.querySelector(".ant-select-selection-placeholder");
-    return [input && (input.id || input.name), placeholder && placeholder.textContent, antdSelectLabel(el)];
-  });
+  // As listas nativas e as do Ant Design.
+  const listsNamed = (name) => {
+    const lists = searchRoots().flatMap((root) => Array.from(root.querySelectorAll("select, .ant-select"))).filter(isVisible);
+    return named(lists, name, (el) => {
+      const field = el.matches("select") ? el : el.querySelector("input");
+      const placeholder = el.querySelector(".ant-select-selection-placeholder");
+      return [...(field ? [field.id, field.name, field.getAttribute("aria-label")] : []), placeholder && placeholder.textContent, listLabel(el)];
+    });
+  };
 
   const openOptions = () => Array.from(document.querySelectorAll(optionSelector)).filter(isVisible);
 
@@ -588,14 +596,16 @@ if (!window.__ghostabPage || window.__ghostabPage.version !== 4) {
     if (spec.ref) return [byRef(spec.ref)].filter(Boolean);
     const selected = spec.selector ? Array.from(document.querySelectorAll(spec.selector)).filter(isVisible) : [];
     if (selected.length) return selected;
-    if (spec.selectField) return twinsOfFirst(antdSelects(spec.selectField), antdSelectLabel);
+    if (spec.selectField) return twinsOfFirst(listsNamed(spec.selectField), listLabel);
     if (spec.option) return reachableFirst(optionsNamed(spec.option), optionName);
     return spec.text && !spec.selector ? elementsWithText(spec) : [];
   };
 
+  const nativeOptionHint = "é opção de uma lista nativa: use select, com o nome da lista, ou fill, com o ref_N dela";
+
   const elementNotFound = ({ text }) => {
     const isNativeOption = Boolean(text) && Array.from(document.querySelectorAll("option")).some((el) => matchLevel(fold(el.text), fold(text)) > 1);
-    return { error: "element-not-found", ...(isNativeOption ? { hint: "é opção de um select nativo: use form-input com o ref_N do campo" } : {}) };
+    return { error: "element-not-found", ...(isNativeOption ? { hint: nativeOptionHint } : {}) };
   };
 
   // Uma passada da busca, como em aim.
@@ -611,7 +621,9 @@ if (!window.__ghostabPage || window.__ghostabPage.version !== 4) {
     if (aimed.settling) return aimed;
     const { el, blocked, point: free } = aimed;
     const { width, height } = el.getBoundingClientRect();
-    if (!free && (width <= 0 || height <= 0)) return { error: "element-not-visible" };
+    if (!free && (width <= 0 || height <= 0)) {
+      return { error: "element-not-visible", ...(el.matches("option") ? { hint: nativeOptionHint } : {}) };
+    }
     const name = nameOf(el);
     if (blocked) return { error: "element-disabled", text: name };
     const point = free || ownLinkPoint(el);
@@ -994,15 +1006,16 @@ if (!window.__ghostabPage || window.__ghostabPage.version !== 4) {
     }
     if (tag === "select") {
       const selectOptions = Array.from(el.options);
-      const wanted = fold(value);
-      const option = selectOptions.find((item) => item.value === String(value))
-        || selectOptions.find((item) => fold(item.textContent) === wanted);
-      if (!option) {
-        return { error: "option-not-found", availableOptions: selectOptions.slice(0, 20).map((item) => clean(item.textContent)) };
-      }
-      el.value = option.value;
+      const wanted = String(value ?? "");
+      // O nome exato vem primeiro: sem acento nem maiúscula, "Avô" cairia em "Avó".
+      const option = selectOptions.find((item) => optionName(item) === clean(wanted))
+        || selectOptions.find((item) => fold(item.textContent) === fold(wanted))
+        || selectOptions.find((item) => item.value === wanted);
+      if (!option) return { error: "option-not-found", availableOptions: selectOptions.slice(0, maxOptionNames).map(optionName) };
+      if (option.matches(":disabled")) return { error: "element-disabled", text: optionName(option) };
+      el.selectedIndex = option.index;
       notifyChange();
-      return { ok: true, type: "select", value: el.value };
+      return { ok: true, type: "select", value: el.value, option: optionName(option) };
     }
     if (tag === "input" && el.type === "file") return { error: "field-not-supported", tag, hint: "use upload" };
     if (tag === "input" || tag === "textarea") {
@@ -1040,7 +1053,7 @@ if (!window.__ghostabPage || window.__ghostabPage.version !== 4) {
   }, true);
 
   window.__ghostabPage = {
-    version: 4,
+    version: 5,
     register,
     byRef,
     moveCursor,

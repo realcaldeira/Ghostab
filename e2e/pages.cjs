@@ -465,6 +465,27 @@ customElements.define("x-notice", class extends HTMLElement {
 });
 </script>`),
 
+  "/native-fields": page("campos nativos", `
+<label>Entrega <input id="day" type="date"></label>
+<label>Hora <input id="hour" type="time"></label>
+<label>Cor <input id="tint" type="color"></label>
+<label>Quantidade <input id="amount" type="number"></label>
+<label>Frete <select id="shipping"><option value="">Escolha</option><option value="pickup">Retirada</option><option value="fast">Expresso</option></select></label>
+<label>Frete de volta <select id="back" name="back"><option value="">Escolha</option><option value="fast">Expresso</option></select></label>
+<label>Seguro <select id="insurance" disabled><option>Sem</option><option>Com</option></select></label>
+<script>
+window.changes = [];
+document.addEventListener("change", (event) => window.changes.push(event.target.id));
+</script>`),
+
+  // Já nasce com uma lista aberta e guarda as teclas que recebe.
+  "/open-list": page("lista aberta", `
+<div class="ant-select ant-select-open"><input id="city" autofocus></div>
+<script>
+window.keys = [];
+document.addEventListener("keydown", (event) => window.keys.push(event.key));
+</script>`),
+
   "/special-fields": page("campos especiais", `
 <div id="state" role="combobox" tabindex="0" aria-label="Estado" style="width:200px;height:40px">Escolha</div>
 <div id="code">${digits}<input id="after"></div>

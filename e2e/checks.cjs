@@ -406,6 +406,13 @@ check("drag aceita ref_N e coordenadas", "/", async ({ cli, js, tab }) => {
   return seen === "src>dst" ? "" : seen + " " + show(dragged);
 });
 
+check("drag aceita ref_N nas duas pontas", "/", async ({ cli, js, tab }) => {
+  const [origin, destination] = [await cli("find", "origem", tab), await cli("find", "destino", tab)].map(({ items }) => items[0].ref);
+  const dragged = await cli("drag", origin, destination, tab);
+  const seen = await js("[window.dragFrom, window.dragTo].join('>')");
+  return seen === "src>dst" ? "" : seen + " " + show(dragged);
+});
+
 check("drag rola até as duas pontas caberem na tela", "/rows", async ({ cli, js, tab }) => {
   const dragged = await cli("drag", "Linha 4 fim", "Linha 9 fim", tab);
   const drags = await js("window.drags");
@@ -590,6 +597,82 @@ check("select sem a opção pedida lista todas e não deixa a lista aberta por c
   return isRight && (await js("window.saved")) ? "" : show([missing, clicked]);
 });
 
+check("tree mostra data, hora, cor e número como um campo só, que o fill preenche", "/native-fields", async ({ cli, json, js, tab }) => {
+  const { tree } = await cli("tree", tab, "interactive");
+  const { items } = await cli("find", "data", tab);
+  const values = { Entrega: "2026-12-28", Hora: "08:30", Cor: "#0077cc", Quantidade: "3" };
+  const lines = Object.keys(values).map((name) => tree.split("\n").filter((line) => line.includes('"' + name + '"')));
+  const hasParts = /Dia|Horas|generic/.test(tree);
+  for (const [index, value] of Object.values(values).entries()) {
+    const [, ref] = /\[(ref_\d+)\]/.exec(lines[index][0]) || [];
+    await json({ action: "fill", ref, value, tabId: tab });
+  }
+  const seen = await js("['day', 'hour', 'tint', 'amount'].map((id) => document.getElementById(id).value)");
+  const isRight = !hasParts && lines.every(({ length }) => length === 1) && show(items.map(({ name }) => name)) === '["Entrega"]';
+  return isRight && show(seen) === show(Object.values(values)) ? "" : show([seen, items]) + "\n" + tree;
+});
+
+check("select por ref_N abre a lista do Ant Design e escolhe nela", "/select", async ({ cli, js, tab }) => {
+  const { items } = await cli("find", "textbox", tab);
+  const chosen = await cli("select", items.at(-1).ref, "Recife", tab);
+  return (await js("window.picked")) === "city" && chosen.option === "Recife" ? "" : show([chosen, items]);
+});
+
+check("select escolhe também numa lista nativa, por rótulo, ref_N ou seletor CSS", "/native-fields", async ({ cli, json, js, tab }) => {
+  const { items } = await cli("find", "Frete combobox", tab);
+  const byRef = await cli("select", items[0].ref, "Retirada", tab);
+  const picked = await js("document.getElementById('shipping').value");
+  const byLabel = await cli("select", "Frete", "Expresso", tab);
+  const bySelector = await json({ action: "select", selector: "#back", option: "expresso", tabId: tab });
+  const missing = await cli("select", "Frete", "Barco", tab);
+  const locked = await cli("select", "Seguro", "Com", tab);
+  const seen = await js("[document.getElementById('shipping').value, document.getElementById('back').value, window.changes]");
+  const isRight = picked === "pickup" && byRef.option === "Retirada"
+    && show(seen) === '["fast","fast",["shipping","shipping","back"]]' && byLabel.option === "Expresso" && bySelector.option === "Expresso"
+    && show(missing.availableOptions) === '["Escolha","Retirada","Expresso"]' && locked.error === "element-disabled";
+  return isRight ? "" : show([picked, seen, byRef, byLabel, bySelector, missing, locked]);
+});
+
+check("select prefere o nome que aparece ao valor interno e recusa opção desabilitada", "/native-fields", async ({ cli, js, tab }) => {
+  const options = '<option value="0">1</option><option value="1">2</option><option value="2">3</option><option value="9" disabled>4</option><optgroup label="Fora" disabled><option>5</option></optgroup>';
+  await js("document.body.insertAdjacentHTML('beforeend', '<label>Parcelas <select id=\"parts\">" + options + "</select></label>')");
+  const answers = [];
+  for (const option of ["2", "0", "4", "5"]) answers.push(await cli("select", "Parcelas", option, tab));
+  const seen = [answers.map(({ option, error }) => option || error), await js("document.getElementById('parts').value")];
+  return show(seen) === show([["2", "1", "element-disabled", "element-disabled"], "0"]) ? "" : show([seen, answers]);
+});
+
+check("select distingue opções que só mudam no acento, na maiúscula ou têm o mesmo valor", "/native-fields", async ({ cli, json, js, tab }) => {
+  const names = ["Escolha", "Nenhum", "Avó", "Avô", "1m", "1M"];
+  const named = names.map((name, index) => '<option value="' + (index > 1 ? name : "") + '">' + name + "</option>").join("");
+  const options = '<option value="blank"></option>' + named + '<option value="0">Zero</option>';
+  await js("document.body.insertAdjacentHTML('beforeend', '<label>Quem <select id=\"who\">" + options + "</select></label>')");
+  const picked = () => js("document.getElementById('who').selectedOptions[0].text");
+  const answers = [];
+  for (const name of [...names, "avo"]) {
+    const { option } = await cli("select", "Quem", name, tab);
+    answers.push([name, option, await picked()]);
+  }
+  const { items } = await cli("find", "Quem", tab);
+  await json({ action: "form-input", ref: items[0].ref, value: 0, tabId: tab });
+  answers.push([0, "Zero", await picked()]);
+  const expected = [...names.map((name) => [name, name, name]), ["avo", "Avó", "Avó"], [0, "Zero", "Zero"]];
+  return show(answers) === show(expected) ? "" : show(answers);
+});
+
+check("select não manda Escape à página nova quando a página troca no meio da escolha", "/long-select", async ({ cli, js, tab }) => {
+  await js("setTimeout(() => location.assign('/open-list'), 1500), 1");
+  const chosen = await cli("select", "Produto", "Atlântida", tab);
+  const seen = await js("[location.pathname, window.keys]");
+  return chosen.error && show(seen) === show(["/open-list", []]) ? "" : show([chosen, seen]);
+});
+
+check("clique numa opção de lista nativa diz o que usar no lugar", "/native-fields", async ({ cli, tab }) => {
+  const { items } = await cli("find", "Retirada", tab);
+  const clicked = await cli("click", items[0].ref, tab);
+  return items[0].role === "option" && /use select/.test(clicked.hint) ? "" : show([items, clicked]);
+});
+
 check("clique e fill esperam o que ainda vai aparecer", "/late", async ({ json, js, tab }) => {
   const click = (text) => ({ action: "click", text });
   const steps = [click("Novo contato"), { action: "fill", placeholder: "Apelido", value: "Bia" }, click("Salvar contato"), click("Excluir conta"), click("Sim")];
@@ -708,6 +791,21 @@ check("print de página inteira sai completo com zoom no navegador", "/two", asy
   return zoomed === 1.25 && width === 1900 && height === 3000 ? "" : show([zoomed, width, height]);
 });
 
+check("lote cujo open falha não segue na aba de outra tarefa", "/", async ({ json, js }) => {
+  const steps = [{ action: "open", url: "ftp://localhost/" }, { action: "click", text: "Salvar" }];
+  const batch = await json({ action: "batch", continueOnError: true, steps });
+  const clicks = await js("window.clicks || 0");
+  return clicks === 0 && batch.executed === 1 && /invalid-url/.test(batch.error) ? "" : show([clicks, batch]);
+});
+
+check("console e network trazem só os últimos e dizem quantos são", "/two", async ({ json, js, tab }) => {
+  await js("Promise.all([1, 2, 3].map((n) => fetch('/two?n=' + n).then(() => console.info('pedido ' + n))))");
+  const requests = await json({ action: "network", tabId: tab, filter: "/two?n=", limit: 2 });
+  const messages = await json({ action: "console", tabId: tab, pattern: "^pedido", limit: 1 });
+  const seen = [requests, messages].map(({ total, items }) => [total, items.length]);
+  return show(seen) === "[[3,2],[3,1]]" && /n=3$/.test(requests.items[1].url) ? "" : show([seen, requests, messages]);
+});
+
 check("lote que começa com open não segura o open de outro agente", "/", async ({ cli, json, base }) => {
   const batch = json({ action: "batch", groupName, steps: [{ action: "open", url: base + "/two" }, { action: "wait", ms: 4000 }] });
   await sleep(700);
@@ -746,6 +844,28 @@ check("comando na fila some quando o cliente desiste", "/", async ({ cli, start,
   await sleep(500);
   const clicks = await js("window.clicks || 0");
   return clicks === 0 ? "" : "clicou mesmo assim";
+});
+
+check("digitação em andamento para com Ctrl+C", "/", async ({ start, js, tab }) => {
+  const typedNow = () => js("document.getElementById('notes').value.length");
+  const typing = start("fill", "Notas", "a".repeat(400), tab, "human");
+  await sleep(1800);
+  typing.kill("SIGINT");
+  const typed = await typedNow();
+  await sleep(700);
+  const typedLater = await typedNow();
+  return typed > 0 && typed < 300 && typedLater === typed ? "" : show([typed, typedLater]);
+});
+
+check("select cancelado não deixa a lista aberta por cima da página", "/long-select", async ({ start, js, tab }) => {
+  await js("window.openings = 0; new MutationObserver(() => { window.openings += Number(isOpen()); }).observe(document.body, { subtree: true, childList: true }); function isOpen() { return Boolean(document.querySelector('.ant-select-dropdown')); }");
+  const choosing = start("select", "Produto", "Atlântida", tab);
+  await sleep(1200);
+  choosing.kill("SIGINT");
+  const cancelledAt = Date.now();
+  const [openings, isOpen] = await js("[window.openings, isOpen()]");
+  const freedMs = Date.now() - cancelledAt;
+  return openings > 0 && !isOpen && freedMs < 3000 ? "" : show([openings, isOpen, freedMs]);
 });
 
 check("lote para quando o cliente desiste", "/", async ({ start, js, tab, writeJson }) => {
@@ -926,6 +1046,121 @@ check("wait-for-network não fica preso a pedido da página anterior", "/hanging
   await cli("navigate", base + "/two", tab);
   const idle = await cli("wait-for-network", tab);
   return idle.ok ? "" : show(idle);
+});
+
+// O começo de um JPEG não diz o tamanho; o marcador do quadro, mais adiante, diz.
+function jpegSize(base64) {
+  const bytes = Buffer.from(base64, "base64");
+  let at = 2;
+  while (bytes[at + 1] < 0xc0 || bytes[at + 1] > 0xc2) at += 2 + bytes.readUInt16BE(at + 2);
+  return [bytes.readUInt16BE(at + 7), bytes.readUInt16BE(at + 5)];
+}
+
+check("mcp abre, lê, preenche, clica e recebe a imagem da tela", "/", async ({ mcp, js, base }) => {
+  const { json: { tabId } } = await mcp.call("open", { url: base + "/", group: "e2e" });
+  const [{ json: summary }, tree] = (await mcp.call("tree", { tabId })).content.map(({ text }) => ({ text, json: text.startsWith("{") && JSON.parse(text) }));
+  const [, ref] = /Nome.*?\b(ref_\d+)/.exec(tree.text) || [];
+  const filled = await mcp.call("fill", { tabId, ref, value: "Ana" });
+  const clicked = await mcp.call("click", { tabId, text: "Salvar" });
+  const { json: shot, content } = await mcp.call("screenshot", { tabId });
+  const page = await js("[document.getElementById('name').value, window.clicks, innerWidth, innerHeight]", tabId);
+  await mcp.call("close", { tabId });
+  const [, image] = content;
+  const seen = [page, image.type, image.mimeType, jpegSize(image.data), [shot.width, shot.height], filled.isError, clicked.isError, summary.tabId];
+  const [, , width, height] = page;
+  return show(seen) === show([["Ana", 1, width, height], "image", "image/jpeg", [width, height], [width, height], undefined, undefined, tabId]) ? "" : show([seen, tree.text.slice(0, 300)]);
+});
+
+check("mcp reduz a página inteira para caber na conversa e amplia um trecho dela", "/two", async ({ mcp, js, tab }) => {
+  await js("document.body.style.cssText = 'margin:0;width:1000px;height:5000px'");
+  const whole = await mcp.call("screenshot", { tabId: tab, fullPage: true });
+  const part = await mcp.call("screenshot", { tabId: tab, fullPage: true, region: [0, 4000, 1000, 5000] });
+  const sizes = [whole, part].map(({ content: [, image] }) => image && jpegSize(image.data));
+  return show(sizes) === "[[400,2000],[1000,1000]]" ? "" : show([sizes, whole.json, part.json]);
+});
+
+// O centro da marca magenta, em pixels da imagem. Quem abre a imagem é a própria página.
+const centerOfMark = (js, { data, mimeType }) => js(`(async () => {
+  const picture = new Image();
+  picture.src = "data:${mimeType};base64,${data}";
+  await picture.decode();
+  const { width, height } = picture;
+  const context = new OffscreenCanvas(width, height).getContext("2d");
+  context.drawImage(picture, 0, 0);
+  const pixels = context.getImageData(0, 0, width, height).data;
+  const marked = Array.from({ length: width * height }, (_, index) => index)
+    .filter((index) => pixels[index * 4] > 200 && pixels[index * 4 + 1] < 80 && pixels[index * 4 + 2] > 200);
+  const mean = (of) => marked.reduce((sum, index) => sum + of(index) + 0.5, 0) / marked.length;
+  return [mean((index) => index % width), mean((index) => Math.floor(index / width))];
+})()`);
+
+check("mcp diz como achar na página o ponto que a IA vê no print", "/two", async ({ mcp, js, setZoom, tab }) => {
+  const place = (top) => js("document.body.innerHTML = '<div onclick=\"window.marked = true\" style=\"position:absolute;left:300px;top:" + top + "px;width:40px;height:40px;background:#f0f\"></div>', 1");
+  const pointSeen = async (args) => {
+    const { json: { cssPerPixel = 1 }, content: [, image] } = await mcp.call("screenshot", { tabId: tab, ...args });
+    const [x, y] = await centerOfMark(js, image);
+    const [left, top] = args.region || [0, 0];
+    return [left + x * cssPerPixel, top + y * cssPerPixel];
+  };
+  const seen = [];
+  await js("document.body.style.cssText = 'margin:0;width:1000px;height:6000px'");
+  for (const zoom of [1, 2]) {
+    await setZoom(zoom);
+    await place(100);
+    const [x, y] = await pointSeen({ scale: 0.5 });
+    await mcp.call("click", { tabId: tab, x, y });
+    seen.push([x, y - 100 + 4500], await js("[window.marked && 320, window.marked && 4520]"));
+    await js("window.marked = false");
+    await place(4500);
+    const [column, line] = await pointSeen({ fullPage: true });
+    seen.push([column, line], await pointSeen({ fullPage: true, region: [column - 100, line - 50, column + 100, line + 50] }));
+  }
+  await setZoom(1);
+  const isRight = ([x, y]) => Math.abs(x - 320) <= 3 && Math.abs(y - 4520) <= 3;
+  return seen.every(isRight) ? "" : show(seen);
+});
+
+check("mcp traz numa resposta só as imagens de um lote, cada uma no seu passo", "/", async ({ mcp, js, tab }) => {
+  const steps = [{ action: "screenshot" }, { action: "fill", placeholder: "Notas", value: "x" }, { action: "screenshot", format: "png" }, { action: "click", text: "Nao existe" }, { action: "toasts" }];
+  const { content, isError, json } = await mcp.call("batch", { tabId: tab, steps });
+  const seen = [isError, content.slice(1).map(({ mimeType }) => mimeType), json.results.map(({ action, image }) => [action, image]), await js("document.getElementById('notes').value")];
+  const expected = [true, ["image/jpeg", "image/png"], [["screenshot", 1], ["fill", null], ["screenshot", 2], ["click", null]], "x"];
+  return show(seen) === show(expected) && /element-not-found/.test(json.error) ? "" : show([seen, json]);
+});
+
+check("mcp para o lote no navegador quando o cliente cancela", "/", async ({ mcp, js, tab }) => {
+  const batch = mcp.start("batch", { tabId: tab, steps: [{ action: "click", text: "Salvar" }, { action: "wait", ms: 2000 }, { action: "click", text: "Salvar" }] });
+  await sleep(1000);
+  batch.cancel();
+  const answered = await Promise.race([batch.result.then(() => true), sleep(2500).then(() => false)]);
+  const clicks = await js("window.clicks");
+  return !answered && clicks === 1 ? "" : show([answered, clicks]);
+});
+
+check("mcp para de digitar quando o cliente cancela", "/", async ({ mcp, js, tab }) => {
+  const typedNow = () => js("document.getElementById('notes').value.length");
+  const typing = mcp.start("fill", { tabId: tab, placeholder: "Notas", value: "a".repeat(400), humanLike: true });
+  await sleep(1500);
+  typing.cancel();
+  const typed = await typedNow();
+  await sleep(700);
+  const typedLater = await typedNow();
+  return typed > 0 && typed < 300 && typedLater === typed ? "" : show([typed, typedLater]);
+});
+
+check("mcp libera a aba logo depois que o cliente cancela uma espera", "/", async ({ mcp, json, js, base, tab }) => {
+  const heldMs = [];
+  for (const wait of [{ ms: 8000 }, { text: "nunca aparece" }, { network: true }, {}]) {
+    await json({ action: "navigate", url: base + "/stuck", waitForLoad: false, tabId: tab });
+    await js("fetch('/never'), 1");
+    const waiting = mcp.start("wait", { tabId: tab, timeoutMs: 8000, ...wait });
+    await sleep(500);
+    waiting.cancel();
+    const cancelledAt = Date.now();
+    await js("1");
+    heldMs.push(Date.now() - cancelledAt);
+  }
+  return Math.max(...heldMs) < 2500 ? "" : show(heldMs);
 });
 
 module.exports = { checks };

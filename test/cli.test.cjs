@@ -10,7 +10,7 @@ const cli = require("../cli.cjs");
 const sourceDir = path.join(__dirname, "..");
 
 // Roda uma cópia do CLI em outra porta: um teste nunca pode falar com a ponte que está em uso. As esperas ficam curtas.
-// O código em preload roda antes dela.
+// O código em preload roda antes dela. use recebe também o caminho da cópia, para quem precisa das funções dela.
 async function withCliOnPort(port, use, preload = "") {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "ghostab-cli-"));
   const script = path.join(workDir, "cli.cjs");
@@ -26,7 +26,7 @@ async function withCliOnPort(port, use, preload = "") {
       .replace("startWaitMs = 45000", "startWaitMs = 1500")
       .replace("answerLimitMs = 5000", "answerLimitMs = 500");
     fs.writeFileSync(script, source);
-    await use(runCli);
+    await use(runCli, script);
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }
@@ -82,6 +82,7 @@ test("--tab keeps the other arguments in place", () => {
   assert.deepEqual([tabId, repeat, key], [42, 5, "ArrowDown"]);
   assert.deepEqual([build("click", "Salvar", "double", "--tab", "42").doubleClick, build("tree", "interactive", "--tab", "42").filter], [true, "interactive"]);
   assert.equal(build("fill", "Nome", "Ana", "human", "--tab", "42").humanLike, true);
+  assert.deepEqual(build("select", "ref_3", "Bahia", "42"), { action: "select", ref: "ref_3", option: "Bahia", tabId: 42, search: false });
   assert.equal(build("wait-for-network", "800", "--tab", "42").idleMs, 800);
   assert.deepEqual(build("scroll", "down", "5", "--tab", "42"), { action: "scroll", direction: "down", amount: 5, tabId: 42 });
   assert.equal(build("scroll", "ref_3", "--tab", "42").tabId, 42);
@@ -160,6 +161,21 @@ for (const [moment, drop] of [
     });
   });
 }
+
+test("giving up on a command closes its connection, which is what stops it in the browser", async (t) => {
+  const controller = new AbortController();
+  let markClosed;
+  const closed = new Promise((resolve) => { markClosed = resolve; });
+  const neverAnswers = (route, command, response) => {
+    response.on("close", () => markClosed(true));
+    controller.abort();
+  };
+  await withFakeBridge(t, neverAnswers, async (runCli, script) => {
+    require(script).runCommand({ method: "POST", route: "/command", body: { action: "text", timeoutMs: 3000 }, signal: controller.signal });
+    const tooLong = new Promise((resolve) => { setTimeout(resolve, 1500, false); });
+    assert.ok(await Promise.race([closed, tooLong]), "a conexão continuou aberta");
+  });
+});
 
 test("another application on the port is not taken for the bridge", async (t) => {
   await withFakeBridge(t, (route, command, response) => response.end("<!DOCTYPE html><p>minha app</p>"), async (runCli) => {

@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const vm = require("node:vm");
 
 const bridge = require("../bridge.cjs");
 const cli = require("../cli.cjs");
@@ -15,6 +16,18 @@ test("manifest.json public key matches bridge extensionId", () => {
   const hex = crypto.createHash("sha256").update(der).digest("hex").slice(0, 32);
   const computedId = hex.replace(/[0-9a-f]/g, (c) => String.fromCharCode(97 + parseInt(c, 16)));
   assert.equal(computedId, bridge.extensionId);
+});
+
+test("the page helpers install once and replace the ones an older version left in the page", () => {
+  const read = (name) => fs.readFileSync(path.join(__dirname, "..", name), "utf8");
+  const [, wanted] = /^const pageHelpersVersion = (\d+);$/m.exec(read("actions.js"));
+  const window = { addEventListener: () => {}, __ghostabPage: { version: Number(wanted) - 1 } };
+  const context = vm.createContext({ window, document: {} });
+  vm.runInContext(read("page.js"), context);
+  const installed = window.__ghostabPage;
+  vm.runInContext(read("page.js"), context);
+  assert.equal(installed.version, Number(wanted));
+  assert.equal(window.__ghostabPage, installed);
 });
 
 test("parseExtraDirs respects platform delimiter rules", () => {

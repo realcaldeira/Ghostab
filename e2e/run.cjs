@@ -71,25 +71,44 @@ function readBridgeStatus(port) {
   });
 }
 
-// Fala com o Chrome pelo pipe de depuração: descritores 3 e 4, com mensagens terminadas em \0.
-function connectDebugger(chrome) {
-  const [, , , commands, replies] = chrome.stdio;
+// Troca mensagens JSON por um par de canais, cada uma terminada em end. send devolve o id e a resposta.
+function connect(output, input, end) {
   const waiting = new Map();
   let unread = "";
-  commands.on("error", () => {});
-  replies.setEncoding("utf8");
-  replies.on("data", (chunk) => {
-    const messages = (unread + chunk).split("\0");
+  output.on("error", () => {});
+  input.setEncoding("utf8");
+  input.on("data", (chunk) => {
+    const messages = (unread + chunk).split(end);
     unread = messages.pop();
     for (const { id, result } of messages.map((message) => JSON.parse(message))) {
       if (waiting.has(id)) waiting.get(id)(result || {});
     }
   });
-  const send = (method, params, sessionId) => new Promise((resolve) => {
+  const post = (message) => output.write(JSON.stringify(message) + end);
+  const send = (message) => {
     const id = waiting.size + 1;
-    waiting.set(id, resolve);
-    commands.write(JSON.stringify({ id, method, params, sessionId }) + "\0");
-  });
+    const reply = new Promise((resolve) => waiting.set(id, resolve));
+    post({ id, ...message });
+    return { id, reply };
+  };
+  return { post, send };
+}
+
+// Fala com o servidor MCP como um cliente. A resposta de call traz também json, o primeiro texto já interpretado.
+function connectMcp({ stdin, stdout }) {
+  const { post, send } = connect(stdin, stdout, "\n");
+  const start = (name, args) => {
+    const { id, reply } = send({ jsonrpc: "2.0", method: "tools/call", params: { name, arguments: args } });
+    const cancel = () => post({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } });
+    return { cancel, result: reply.then((result) => ({ ...result, json: JSON.parse(result.content[0].text) })) };
+  };
+  return { start, call: (name, args) => start(name, args).result };
+}
+
+// Fala com o Chrome pelo pipe de depuração: os descritores 3 e 4.
+function connectDebugger(chrome) {
+  const connection = connect(chrome.stdio[3], chrome.stdio[4], "\0");
+  const send = (method, params, sessionId) => connection.send({ method, params, sessionId }).reply;
   const evaluateIn = async (targetId, expression) => {
     const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
     const answer = await send("Runtime.evaluate", { expression, awaitPromise: true }, sessionId);
@@ -223,6 +242,7 @@ async function runShard(shardIndex, shardCount) {
     const tab = opened.tabId;
     const tools = {
       cli, start, tab, workDir,
+      mcp: connectMcp(workspace.launch(process.execPath, [path.join(appDir, "mcp.cjs")], ["pipe", "pipe", "inherit"])),
       base: pages.base,
       server: pages.state,
       json: (payload) => cli("json", JSON.stringify(payload)),
