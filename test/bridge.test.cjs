@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
@@ -47,6 +48,13 @@ function withFolder(use) {
     fs.rmSync(folder, { recursive: true, force: true });
   }
 }
+
+// Um cliente MCP pode iniciar a ponte sem passar o TMPDIR adiante.
+test("the real temporary folder of macOS is allowed even when TMPDIR is missing", { skip: process.platform !== "darwin" }, () => {
+  const { TMPDIR, ...env } = process.env;
+  const script = "console.log(require(" + JSON.stringify(require.resolve("../bridge.cjs")) + ").buildAllowedImageDirs([]).join('\\n'))";
+  assert.match(execFileSync(process.execPath, ["-e", script], { env, encoding: "utf8" }), /^\/var\/folders\//m);
+});
 
 test("links do not take an image out of the allowed folder nor hide the folder", (t) => {
   withFolder((folder) => {
@@ -164,6 +172,9 @@ test("bridge", async (t) => {
       const answer = await command({ ...body, timeoutMs: 2000 });
       assert.deepEqual([answer.status, answer.body.error, answer.body.step], [400, error, step]);
     }
+    const [shotHint, uploadHint] = (await Promise.all([command(shot), command({ action: "batch", steps: [upload] })])).map(({ body }) => String(body.hint));
+    assert.ok(shotHint.includes(os.tmpdir()) && !shotHint.includes("Downloads"), shotHint);
+    assert.ok(uploadHint.includes(os.tmpdir()) && uploadHint.includes("Downloads"), uploadHint);
     assert.equal(await queueSize(), 0);
   });
 

@@ -24,6 +24,7 @@ const batchTimeoutMs = 120000;
 const idleDetachMs = 60000;
 const idleCheckMs = 15000;
 const laneGraceMs = 5000;
+const clientCheckMs = 1000;
 const reloadPollMs = 250;
 const reloadPauseMs = 5000;
 let settings = { ...defaultSettings };
@@ -410,8 +411,10 @@ async function tabsUsedBy(command) {
 
 // O cliente pode desistir (Ctrl+C) enquanto o comando espera; a ponte sabe se alguém ainda aguarda a resposta.
 async function isStillPending(id) {
+  const ask = () => fetch(`${bridgeOrigin}/pending?id=${id}`, { method: "POST", cache: "no-store" });
   try {
-    const response = await fetch(`${bridgeOrigin}/pending?id=${id}`, { method: "POST", cache: "no-store" });
+    // O Chrome derruba o pedido em andamento quando a rede do computador muda; só a segunda falha diz que a ponte saiu do ar.
+    const response = await ask().catch(ask);
     return response.ok ? (await response.json()).pending === true : true;
   } catch (error) {
     return false;
@@ -443,16 +446,27 @@ async function runInTurn({ id, command }, deadline) {
     return handle(command, context);
   };
   let timer;
+  let watch;
+  const stopClocks = () => {
+    clearTimeout(timer);
+    clearInterval(watch);
+  };
   const expiry = new Promise((resolve) => {
-    timer = setTimeout(() => {
+    const expire = (error) => {
+      stopClocks();
       context.expired = true;
       // O que já começou ainda pode agir na aba: o próximo só entra quando ele parar, ou depois desta folga.
       setTimeout(leaveLanes, laneGraceMs);
-      resolve({ error: "timed-out-in-extension", ...(context.started ? context.progress : { executed: false }) });
-    }, Math.max(0, deadline - Date.now()));
+      resolve({ error, ...(context.started ? context.progress : { executed: false }) });
+    };
+    timer = setTimeout(() => expire("timed-out-in-extension"), Math.max(0, deadline - Date.now()));
+    // Se quem pediu desistir no meio, o comando para como se o prazo tivesse vencido.
+    watch = setInterval(async () => {
+      if (context.started && !context.expired && !(await context.isWanted())) expire("client-gone");
+    }, clientCheckMs);
   });
   const working = start().finally(() => {
-    clearTimeout(timer);
+    stopClocks();
     leaveLanes();
   });
   return Promise.race([working, expiry]);

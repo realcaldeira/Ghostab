@@ -5,6 +5,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const laneGraceMs = 5000;
+const clientCheckMs = 1000;
 const event = { addListener() {} };
 const answer = async () => [];
 // Um setImmediate só roda depois de todas as promessas já resolvidas.
@@ -19,7 +20,7 @@ async function until(isReached) {
 }
 
 function load(files, exposed, globals = {}) {
-  const context = vm.createContext({ console, setTimeout, clearTimeout, URL, ...globals });
+  const context = vm.createContext({ console, setTimeout, clearTimeout, clearInterval, URL, ...globals });
   const source = files.map((file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8")).join("\n");
   vm.runInContext(source + "\nglobalThis.exposed = { " + exposed.join(", ") + " };", context);
   return context.exposed;
@@ -479,6 +480,30 @@ test("a queued command does not run after its client gave up", async () => {
   assert.deepEqual(executed, ["primeiro"]);
 });
 
+// O relógio que confere se o cliente ainda espera, na mão do teste: tick o faz bater, e running guarda os ligados.
+function clientClock() {
+  const running = new Set();
+  const setInterval = (run, ms) => {
+    if (ms === clientCheckMs) running.add(run);
+    return run;
+  };
+  return { running, tick: () => running.forEach((run) => run()), globals: { setInterval, clearInterval: (run) => running.delete(run) } };
+}
+
+test("a wait stops when its client gives up", async () => {
+  const clock = clientClock();
+  const { runInTurn, laneTails } = loadBackground({ abandoned: true, globals: clock.globals });
+  const waits = [{ ms: 4000 }, { text: "nunca aparece" }].map((wait, index) => (
+    runInTurn({ id: index, command: { action: "wait", tabId: index + 1, ...wait } }, Date.now() + 4500)
+  ));
+  await settle();
+  clock.tick();
+  const startedAt = Date.now();
+  assert.deepEqual(plain(await Promise.all(waits)).map(({ error }) => error), ["client-gone", "client-gone"]);
+  await until(() => !laneTails.size && !clock.running.size);
+  assert.ok(Date.now() - startedAt < 1000);
+});
+
 test("a command whose time ran out while the bridge was being asked does not run", async () => {
   const background = loadBackground({ pendingDelayMs: 60 });
   const executed = [];
@@ -501,6 +526,51 @@ test("a stuck command reports its progress and frees the tab after a grace perio
   assert.deepEqual(plain(stuck), { error: "timed-out-in-extension", executed: 2 });
   const next = await background.runInTurn({ id: 2, command: { action: "click", tabId: 1, name: "seguinte" } }, soon());
   assert.equal(next.ok, true);
+});
+
+test("a stuck command also frees the tab when its client gives up, and the bridge is not asked again", async () => {
+  const clock = clientClock();
+  const background = loadBackground({ abandoned: true, globals: clock.globals });
+  background.replaceHandle(() => new Promise(() => {}));
+  const stuck = background.runInTurn({ id: 1, command: { action: "js", tabId: 1 } }, Date.now() + 4500);
+  await settle();
+  clock.tick();
+  assert.equal((await stuck).error, "client-gone");
+  assert.equal(clock.running.size, 0);
+  await until(() => !background.laneTails.has(1));
+});
+
+test("a command goes on while its client waits, even if the network drops a question to the bridge", async () => {
+  const clock = clientClock();
+  let drops = 1;
+  const fetch = async (url) => {
+    if (!url.includes("/pending")) return new Promise(() => {});
+    if (drops) {
+      drops -= 1;
+      throw new TypeError("Failed to fetch");
+    }
+    return { ok: true, json: async () => ({ pending: true }) };
+  };
+  const background = loadBackground({ globals: { ...clock.globals, fetch } });
+  let finish;
+  background.replaceHandle(() => new Promise((resolve) => { finish = resolve; }));
+  const running = background.runInTurn({ id: 1, command: { action: "js", tabId: 1 } }, soon());
+  await settle();
+  clock.tick();
+  await settle();
+  finish({ ok: true });
+  assert.deepEqual([plain(await running), clock.running.size, drops], [{ ok: true }, 0, 0]);
+});
+
+test("a command stops when the bridge that would take its answer is gone", async () => {
+  const clock = clientClock();
+  const fetch = (url) => (url.includes("/pending") ? Promise.reject(new TypeError("Failed to fetch")) : new Promise(() => {}));
+  const background = loadBackground({ globals: { ...clock.globals, fetch } });
+  background.replaceHandle(() => new Promise(() => {}));
+  const running = background.runInTurn({ id: 1, command: { action: "js", tabId: 1 } }, soon());
+  await settle();
+  clock.tick();
+  assert.equal((await running).error, "client-gone");
 });
 
 test("host lists accept full URLs, refuse rules that never match and still read old lists", () => {
