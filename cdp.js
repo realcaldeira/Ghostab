@@ -59,6 +59,7 @@ const maxImageSide = 16000;
 const resizeTimeoutMs = 2500;
 const blockingResourceTypes = new Set(["Document", "XHR", "Fetch", "Script", "Stylesheet"]);
 const captureTimeoutMs = 8000;
+const fastPngBase64Limit = 24 * 1024 * 1024;
 const firstFrameTimeoutMs = 1500;
 const frameSettleMs = 200;
 const frameQuietMs = 50;
@@ -584,14 +585,19 @@ async function wholePageClip(tabId) {
   return { x: x * zoom, y: y * zoom, width: width * zoom, height: height * zoom, scale: 1 };
 }
 
-async function captureNativeImage(tabId, fullPage, stable) {
+async function captureNativeImage(tabId, fullPage, stable, optimizeForSpeed) {
   if (!fullPage) {
     const frame = await cdpScreencastFrame(tabId, null, { stable }).catch(() => "");
     if (frame) return { imageBase64: frame, format: "png" };
   }
   const capture = async () => {
     const area = fullPage ? { captureBeyondViewport: true, clip: await wholePageClip(tabId) } : {};
-    return sendCdp(tabId, "Page.captureScreenshot", { format: "png", ...area });
+    const params = { format: "png", ...area };
+    if (fullPage && optimizeForSpeed) {
+      const fast = await sendCdp(tabId, "Page.captureScreenshot", { ...params, optimizeForSpeed: true });
+      if (fast?.data && fast.data.length <= fastPngBase64Limit) return fast;
+    }
+    return sendCdp(tabId, "Page.captureScreenshot", params);
   };
   const res = await Promise.race([
     capture(),
@@ -603,7 +609,7 @@ async function captureNativeImage(tabId, fullPage, stable) {
 async function cdpScreenshot(tabId, fullPage, options, stable = false) {
   await ensureCdp(tabId);
   const config = options || {};
-  const original = await captureNativeImage(tabId, Boolean(fullPage), stable);
+  const original = await captureNativeImage(tabId, Boolean(fullPage), stable, config.optimizeForSpeed);
   if (!original.imageBase64 || config.nativeResolution) return original;
   const dprResult = await sendCdp(tabId, "Runtime.evaluate", {
     expression: "window.devicePixelRatio",

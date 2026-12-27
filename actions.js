@@ -596,6 +596,7 @@ function screenshotOptions(message) {
     quality: Number(message.quality) || 0.8,
     scale: Number(message.scale) || 1,
     region: hasRegion ? message.region.map(Number) : null,
+    optimizeForSpeed: Boolean(message.fullPage) && !message.context?.inBatch,
     nativeResolution: Boolean(message.nativeResolution)
   };
 }
@@ -1528,6 +1529,7 @@ async function runBatch(message) {
   const steps = Array.isArray(message.steps) ? message.steps : [];
   if (!steps.length) return { error: "steps-required" };
   const context = message.context || {};
+  context.inBatch = true;
   const results = [];
   let batchTabId = message.tabId;
   let error = "";

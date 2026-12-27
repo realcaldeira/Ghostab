@@ -183,13 +183,31 @@ node cli.cjs silent-debugger off
 
 ### Capturas de tela
 
-A mediana para salvar um PNG da área visível caiu de **101,9 para 41,7 ms**. São **59% menos tempo** para obter a mesma imagem. Na captura de página inteira, o tempo variou pouco.
+A mediana para salvar um PNG da área visível caiu de **101,9 para 41,7 ms**. São **59% menos tempo** para obter a mesma imagem. O gráfico mostra a primeira rodada de otimizações. A [captura de página inteira](#captura-de-página-inteira) foi otimizada em seguida, em um ensaio separado.
 
 <img src="docs/images/capture-times.svg" width="100%" alt="Medianas antes e depois em ms. PNG de 101,9 para 41,7. Após mudança de tela de 103,0 para 45,4. JPEG de 108,8 para 47,6. Zoom de 125% de 109,6 para 51,5. Recorte de 109,5 para 56,6. Página inteira de 134,9 para 133,2.">
 
 **Qualidade.** Os 270 pares de arquivos foram idênticos byte a byte. A comparação pixel a pixel dos 225 pares em PNG também encontrou zero diferenças.
 
 **Como medimos.** Usamos páginas locais em abas de segundo plano no Chrome for Testing 160. Após três rodadas de aquecimento, alternamos a ordem das versões em 45 rodadas por cenário. O tempo inclui a passagem pela ponte e a gravação em disco. Os resultados podem variar conforme a máquina e a página.
+
+### Captura de página inteira
+
+O comando `screenshot-full` usa a compressão rápida de PNG do Chrome. Em uma página de 5.021 pixels de altura, a mediana caiu de **213,6 para 134,5 ms**. O teste incluiu a gravação em disco e a conferência do rodapé.
+
+| Cenário | Antes | Depois | Redução do tempo |
+|---|---:|---:|---:|
+| PNG de 1.440 × 1.621 px | 123,3 ms | **93,9 ms** | 23,8% |
+| Mudança no topo e no rodapé | 130,0 ms | **93,6 ms** | 28,0% |
+| Página longa de 1.440 × 5.021 px | 213,6 ms | **134,5 ms** | 37,0% |
+| Lista com 90 linhas de texto | 158,4 ms | **91,8 ms** | 42,1% |
+| Imagem com ruído sintético | 213,6 ms | **128,4 ms** | 39,9% |
+| Zoom de 125% | 173,8 ms | **128,2 ms** | 26,2% |
+| JPEG com qualidade de 90% | 135,4 ms | **98,7 ms** | 27,1% |
+
+**Qualidade.** Em 45 rodadas alternadas por cenário, os 270 pares de PNGs mantiveram as mesmas dimensões e os mesmos pixels. Os 45 pares de JPEGs foram idênticos byte a byte.
+
+**Espaço em disco.** O PNG pode ficar maior. Na página longa, passou de 739 kB para 2,77 MB. Em lotes, o Ghostab mantém a compressão padrão. Se o PNG rápido ultrapassar 24 MiB em Base64, o Ghostab repete a captura com a compressão padrão para deixar espaço para os demais dados da resposta.
 
 ### Automações
 
@@ -203,21 +221,21 @@ A mediana para salvar um PNG da área visível caiu de **101,9 para 41,7 ms**. S
 
 As medianas desta tabela vêm de um ensaio separado de 45 rodadas por operação, anterior à otimização das capturas. O tempo do lote já inclui a captura daquela etapa.
 
-**Validação atual.** Foram 70 testes unitários e 132 checagens de ponta a ponta. Veja [como executar os testes](#atualizar-e-testar).
+**Validação atual.** Foram 72 testes unitários e 133 checagens de ponta a ponta. Veja [como executar os testes](#atualizar-e-testar).
 
 <details>
-<summary><b>O que cada suíte valida</b>, 132 de 132 checagens</summary>
+<summary><b>O que cada suíte valida</b>, 133 de 133 checagens</summary>
 <br>
 
 | Suíte de `npm run test:e2e` | O que valida | Resultado |
 |---|---|---:|
 | Clique, arraste e rolagem | alvo certo entre parecidos, coberto, desabilitado, sob cabeçalho fixo, dentro de web component ou de painel com rolagem; arraste nativo do HTML5 | **45 / 45** |
 | Campos e teclado | `fill`, `type` e `key` em campo escondido, travado ou coberto, editor rico, data, etiquetas e código dividido em caixas; atalhos e repetição | **25 / 25** |
-| Leitura, seleção e captura | `text`, `find`, `ref_N`, `js`, `toasts`, `select` com lista virtual, `upload`, `screenshot`, `zoom`, página inteira e GIF | **21 / 21** |
+| Leitura, seleção e captura | `text`, `find`, `ref_N`, `js`, `toasts`, `select` com lista virtual, `upload`, `screenshot`, `zoom`, página inteira e GIF | **22 / 22** |
 | Segurança e travas | site só de leitura diante de clique, tecla, texto, `js`, `upload`, arraste, login e `iframe`; senha e token mascarados; `tabId` inválido recusado | **16 / 16** |
 | Espera, navegação e diálogos | página seguinte, página que não termina de carregar, `wait-for-network`, `onDialog` e pergunta de saída | **14 / 14** |
 | Abas em paralelo, lote e cancelamento | aba ocupada não segura as outras, `reload` e `detach-all` respeitam o comando em andamento, comando cancelado não é executado | **11 / 11** |
-| **Total** | | **132 / 132** |
+| **Total** | | **133 / 133** |
 
 </details>
 

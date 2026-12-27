@@ -113,7 +113,7 @@ function loadCdp({ holdDetach = false, ...globals } = {}) {
   };
   const session = load(["cdp.js"], [
     "ensureCdp", "detachCdp", "detachAllCdp", "cdpSessions", "cdpClick", "cdpDrag", "cdpType", "cdpKeys",
-    "chrome", "cdpScreencastFrame"
+    "chrome", "cdpScreencastFrame", "cdpScreenshot"
   ], { chrome, ...globals });
   return { ...session, calls, gestures, typed, releaseDetach: () => releases.forEach((release) => release()) };
 }
@@ -304,6 +304,39 @@ test("only stable screenshots with an idle network can use the first frame", asy
   session.lastNetworkActivity = Date.now();
   assert.equal(await capture(true), "updated");
   assert.equal(session.onFrame, null);
+});
+
+test("only standalone full page screenshots request fast compression", async () => {
+  const { screenshotOptions, runBatch, replaceHandle } = load(["actions.js"], [
+    "screenshotOptions", "runBatch",
+    "replaceHandle: (run) => { handle = run; }"
+  ]);
+  replaceHandle(async (command, context) => screenshotOptions({ ...command, context }));
+  const step = { action: "screenshot", fullPage: true };
+  assert.equal(screenshotOptions(step).optimizeForSpeed, true);
+  assert.equal(screenshotOptions({ action: "screenshot" }).optimizeForSpeed, false);
+  const batch = await runBatch({ steps: [step, step] });
+  assert.deepEqual(plain(batch.results.map((result) => result.optimizeForSpeed)), [false, false]);
+});
+
+test("fast full page PNGs preserve the zoomed clip and fall back before the bridge limit", async () => {
+  const { chrome, cdpScreenshot } = loadCdp({ setTimeout: (fn, ms) => setTimeout(fn, ms).unref() });
+  const captures = [];
+  let data = "fast";
+  chrome.tabs.getZoom = async () => 1.25;
+  chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Page.getLayoutMetrics") return { cssContentSize: { x: 0, y: 0, width: 1200, height: 2400 } };
+    if (method !== "Page.captureScreenshot") return {};
+    captures.push(plain(params));
+    return { data: params.optimizeForSpeed ? data : "compact" };
+  };
+  const capture = () => cdpScreenshot(7, true, { nativeResolution: true, optimizeForSpeed: true });
+  const params = { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width: 1500, height: 3000, scale: 1 } };
+  assert.equal((await capture()).imageBase64, "fast");
+  assert.deepEqual(captures, [{ ...params, optimizeForSpeed: true }]);
+  data = "A".repeat(25 * 1024 * 1024);
+  assert.equal((await capture()).imageBase64, "compact");
+  assert.deepEqual(captures.slice(1), [{ ...params, optimizeForSpeed: true }, params]);
 });
 
 test("without the debugger, each screenshot shows its own tab and gives the front back", async () => {
