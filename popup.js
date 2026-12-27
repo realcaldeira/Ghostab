@@ -19,6 +19,17 @@ const protectedHostsInput = document.getElementById("setting-protected-hosts");
 const autoLoginHostsInput = document.getElementById("setting-auto-login-hosts");
 const shortcutsInput = document.getElementById("setting-shortcuts");
 const shortcutsEl = document.getElementById("shortcuts");
+const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+const editShortcuts = document.getElementById("btn-edit-shortcuts");
+const colorValue = document.getElementById("color-value");
+const timeFormat = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+let lastHistory;
+let lastSettings;
+let lastContact;
+let refreshing = false;
+let bridgeConnected;
+let notificationTimer;
+let invalidInput;
 const switchInputs = {
   showCursor: document.getElementById("setting-cursor"),
   showLabels: document.getElementById("setting-labels"),
@@ -35,28 +46,66 @@ const colorPresets = [
   { name: "Rosa", value: "#DB2777" }
 ];
 
-function notify(text) {
+function selectTab(tab) {
+  for (const button of tabs) {
+    const selected = button === tab;
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    document.getElementById(button.getAttribute("aria-controls")).hidden = !selected;
+  }
+  tab.focus();
+}
+
+for (const [index, tab] of tabs.entries()) {
+  tab.addEventListener("click", () => selectTab(tab));
+  tab.addEventListener("keydown", (event) => {
+    const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    selectTab(tabs[(next + tabs.length) % tabs.length]);
+  });
+}
+
+editShortcuts.addEventListener("click", () => {
+  selectTab(document.getElementById("tab-preferences"));
+  shortcutsInput.focus();
+});
+
+function notify(text, error = false) {
+  clearTimeout(notificationTimer);
+  if (invalidInput) {
+    invalidInput.removeAttribute("aria-invalid");
+    invalidInput.removeAttribute("aria-errormessage");
+    invalidInput = null;
+  }
   footerEl.textContent = text;
+  footerEl.classList.toggle("error", error);
+  if (!error && text !== "Ponte local") {
+    notificationTimer = setTimeout(() => notify("Ponte local"), 4000);
+  }
 }
 
 function formatTime(iso) {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return timeFormat.format(d);
 }
 
 function renderHistory(items) {
+  const recent = Array.isArray(items) ? items.slice(-8) : [];
+  const signature = JSON.stringify(recent);
+  if (signature === lastHistory) return;
+  lastHistory = signature;
   historyListEl.textContent = "";
-  if (!Array.isArray(items) || !items.length) {
+  if (!recent.length) {
     const empty = document.createElement("li");
     empty.className = "history-empty";
-    empty.textContent = "Nenhuma ação executada nesta sessão.";
+    empty.textContent = "Nenhuma ação nesta sessão";
     historyListEl.appendChild(empty);
     return;
   }
-  const recent = items.slice(-8).reverse();
-  for (const item of recent) {
+  for (const item of recent.reverse()) {
     const li = document.createElement("li");
     li.className = "history-item";
 
@@ -95,9 +144,10 @@ function renderHistory(items) {
 }
 
 function previewAccent(color) {
-  document.documentElement.style.setProperty("--accent", color);
+  previewEl.style.setProperty("--accent", color);
+  colorValue.value = color.toUpperCase();
   for (const swatch of swatchesEl.children) {
-    swatch.classList.toggle("selected", swatch.dataset.color.toLowerCase() === String(color).toLowerCase());
+    swatch.setAttribute("aria-pressed", String(swatch.dataset.color === color.toUpperCase()));
   }
 }
 
@@ -121,12 +171,14 @@ function renderShortcuts(text) {
     return { name: line.slice(0, separator).trim(), url: line.slice(separator + 1).trim() };
   });
   if (!items.length) {
-    const empty = document.createElement("p");
+    const empty = document.createElement("button");
+    empty.type = "button";
     empty.className = "shortcuts-empty";
-    empty.textContent = "Nenhum atalho. Adicione em Preferências, um por linha: Nome | URL.";
+    empty.textContent = "Adicionar atalho";
+    empty.addEventListener("click", () => editShortcuts.click());
     shortcutsEl.appendChild(empty);
-    return;
   }
+  editShortcuts.hidden = !items.length;
   for (const item of items) {
     const button = document.createElement("button");
     button.type = "button";
@@ -148,8 +200,10 @@ function renderShortcuts(text) {
   }
 }
 
-function applySettings(settings) {
+function applySettings(settings, force = false) {
   if (!settings) return;
+  if (!force && lastSettings && Object.keys(settings).every((key) => lastSettings[key] === settings[key])) return;
+  lastSettings = settings;
   previewAccent(settings.accentColor);
   colorInput.value = String(settings.accentColor).toLowerCase();
   if (document.activeElement !== noticeTextInput) noticeTextInput.value = settings.noticeText;
@@ -166,28 +220,32 @@ function applySettings(settings) {
   }
 }
 
+function setText(element, value) {
+  if (element.textContent !== value) element.textContent = value;
+}
+
 function applyState(state) {
-  if (!state) return;
-  if (state.version) versionEl.textContent = "v" + state.version;
-  tabCountEl.textContent = String(state.tabsInGroup || 0);
-  cdpCountEl.textContent = String(state.cdpSessions || 0);
-  btnDetachCdp.disabled = !(state.cdpSessions > 0);
-
-  statusPillEl.classList.remove("connected", "cdp", "waiting");
-  if (state.cdpSessions > 0) {
-    statusPillEl.classList.add("cdp");
-    statusTextEl.textContent = "CDP ativo";
-  } else if (state.bridgeConnected) {
-    statusPillEl.classList.add("connected");
-    statusTextEl.textContent = "Conectada";
-  } else {
-    statusPillEl.classList.add("waiting");
-    statusTextEl.textContent = "Aguardando ponte";
+  if (!state || state.error) {
+    notify("Não foi possível ler o estado da extensão.", true);
+    return;
   }
+  if (bridgeConnected !== state.bridgeConnected) {
+    bridgeConnected = state.bridgeConnected;
+    if (!footerEl.classList.contains("error")) notify("Ponte local");
+  }
+  if (state.version) setText(versionEl, "v" + state.version);
+  setText(tabCountEl, String(state.tabsInGroup || 0));
+  setText(cdpCountEl, String(state.cdpSessions || 0));
+  const active = state.cdpSessions > 0;
+  if (btnDetachCdp.disabled === active) btnDetachCdp.disabled = !active;
 
-  lastSignalEl.textContent = state.lastContact
-    ? "último sinal " + formatTime(state.lastContact)
-    : "sem atividade";
+  const status = active ? "cdp" : state.bridgeConnected ? "connected" : "waiting";
+  if (!statusPillEl.classList.contains(status)) statusPillEl.className = "pill " + status;
+  setText(statusTextEl, active ? "CDP ativo" : state.bridgeConnected ? "Conectada" : "Aguardando ponte");
+  if (lastContact !== state.lastContact) {
+    lastContact = state.lastContact;
+    setText(lastSignalEl, lastContact ? "Sinal às " + formatTime(lastContact) : "");
+  }
 
   renderHistory(state.history || []);
   const editing = document.activeElement && document.activeElement.closest(".editable");
@@ -198,10 +256,15 @@ async function send(message) {
   return chrome.runtime.sendMessage(message);
 }
 
-async function saveSetting(key, value) {
+async function saveSetting(key, value, input) {
   const result = await send({ action: "popup-set-setting", key, value });
-  if (result && result.settings) applySettings(result.settings);
-  notify(result && result.ok ? "Preferência salva." : explainRefusal(result || {}));
+  if (result && result.settings) applySettings(result.settings, true);
+  notify(result?.ok ? "Preferência salva." : explainRefusal(result || {}), !result?.ok);
+  if (input && !result?.ok) {
+    invalidInput = input;
+    input.setAttribute("aria-invalid", "true");
+    input.setAttribute("aria-errormessage", footerEl.id);
+  }
 }
 
 function explainRefusal({ error, value, url, max } = {}) {
@@ -215,11 +278,15 @@ function explainRefusal({ error, value, url, max } = {}) {
 }
 
 async function refresh() {
+  if (refreshing || document.hidden) return;
+  refreshing = true;
   try {
     const state = await send({ action: "popup-state" });
     applyState(state);
   } catch (error) {
-    notify("Não foi possível ler o estado da extensão.");
+    notify("Não foi possível ler o estado da extensão.", true);
+  } finally {
+    refreshing = false;
   }
 }
 
@@ -228,6 +295,7 @@ for (const preset of colorPresets) {
   swatch.type = "button";
   swatch.className = "swatch";
   swatch.title = preset.name;
+  swatch.setAttribute("aria-label", preset.name);
   swatch.dataset.color = preset.value;
   swatch.style.background = preset.value;
   swatch.addEventListener("click", () => saveSetting("accentColor", preset.value));
@@ -245,9 +313,12 @@ noticeTextInput.addEventListener("input", () => {
   previewTagEl.textContent = noticeTextInput.value || noticeTextInput.placeholder;
 });
 noticeTextInput.addEventListener("change", () => saveSetting("noticeText", noticeTextInput.value));
-protectedHostsInput.addEventListener("change", () => saveSetting("protectedHosts", protectedHostsInput.value));
-autoLoginHostsInput.addEventListener("change", () => saveSetting("autoLoginHosts", autoLoginHostsInput.value));
-shortcutsInput.addEventListener("change", () => saveSetting("shortcuts", shortcutsInput.value));
+for (const [key, input] of Object.entries({ protectedHosts: protectedHostsInput, autoLoginHosts: autoLoginHostsInput, shortcuts: shortcutsInput })) {
+  input.addEventListener("change", () => saveSetting(key, input.value, input));
+  input.addEventListener("input", () => {
+    if (input === invalidInput) notify("Ponte local");
+  });
+}
 
 btnReset.addEventListener("click", () => saveSetting("reset", true));
 
@@ -258,12 +329,12 @@ btnFocus.addEventListener("click", async () => {
 });
 
 btnReconnect.addEventListener("click", async () => {
-  notify("Tentando conectar na ponte 127.0.0.1:3939...");
+  notify("Conectando à ponte local…");
   const state = await send({ action: "popup-reconnect" });
   applyState(state);
   notify(state && state.bridgeConnected
-    ? "Ponte conectada em 127.0.0.1:3939."
-    : "Ponte 3939 ainda desligada no terminal.");
+    ? "Ponte conectada."
+    : "Ponte desligada. Inicie pelo terminal.");
 });
 
 btnDetachCdp.addEventListener("click", async () => {
@@ -274,4 +345,5 @@ btnDetachCdp.addEventListener("click", async () => {
 });
 
 refresh();
+document.addEventListener("visibilitychange", refresh);
 setInterval(refresh, 2000);

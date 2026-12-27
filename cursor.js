@@ -149,9 +149,9 @@ if (!globalThis.__ghostabMouseReady && document.documentElement) {
         padding: 3px 8px;
         overflow: hidden;
         color: #fff;
-        background: rgb(var(--brand));
-        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
-        font: 500 12px/16px system-ui, sans-serif;
+        background: color-mix(in srgb, rgb(var(--brand)) 40%, #121932);
+        box-shadow: 0 2px 5px rgba(16, 26, 58, 0.18);
+        font: 600 12px/16px system-ui, sans-serif;
         white-space: nowrap;
         text-overflow: ellipsis;
         transition: opacity 200ms linear;
@@ -210,36 +210,30 @@ if (!globalThis.__ghostabMouseReady && document.documentElement) {
         content: "";
         position: absolute;
         inset: 0;
-        box-shadow: inset 0 0 0 3px rgb(var(--brand));
+        box-shadow: inset 0 0 0 2px rgb(var(--brand));
       }
       .glow {
         position: absolute;
         inset: 0;
-        box-shadow:
-          inset 0 0 22px rgba(var(--brand), 0.8),
-          inset 0 0 44px rgba(var(--brand), 0.5),
-          inset 0 0 66px rgba(var(--brand), 0.25);
-        animation: notice-pulse 2s ease-in-out infinite;
+        box-shadow: inset 0 0 24px rgba(var(--brand), 0.36);
       }
       .badge {
         position: absolute;
         top: 0;
         left: 0;
         right: 0;
-        display: flex;
-        align-items: center;
-        gap: 8px;
         box-sizing: border-box;
         width: fit-content;
         max-width: calc(100vw - 16px);
-        height: 40px;
+        overflow: hidden;
+        text-overflow: ellipsis;
         margin: 0 auto;
-        padding: 3px 18px 0 14px;
-        border-radius: 0 0 14px 14px;
+        padding: 6px 16px 8px;
+        border-radius: 0 0 12px 12px;
         color: #fff;
-        background: rgb(var(--tag));
-        filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.22));
-        font: 600 14px/20px system-ui, sans-serif;
+        background: color-mix(in srgb, rgb(var(--tag)) 43%, #121932);
+        box-shadow: 0 2px 6px rgba(16, 26, 58, 0.18);
+        font: 600 13px/18px system-ui, sans-serif;
         white-space: nowrap;
       }
       .phantom {
@@ -257,10 +251,13 @@ if (!globalThis.__ghostabMouseReady && document.documentElement) {
       }
       .badge::before {
         content: "";
+        display: inline-block;
+        margin: 0 8px 1px 0;
         width: 8px;
         height: 8px;
         border-radius: 50%;
-        background: #fff;
+        background: rgb(var(--brand));
+        box-shadow: 0 0 0 1px #ffffff66;
         animation: notice-pulse 1.2s ease-in-out infinite;
       }
       @media (prefers-reduced-motion: reduce) {
@@ -272,7 +269,6 @@ if (!globalThis.__ghostabMouseReady && document.documentElement) {
           animation-name: ring-fade;
         }
         .notice,
-        .glow,
         .badge::before {
           animation: none;
         }

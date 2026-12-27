@@ -1,17 +1,19 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.svg">
-    <img src="docs/images/hero-light.svg" width="100%" alt="Ghostab. Desenho de um navegador com duas abas: na sua, alguém digita; a do lado é um fantasma com ponteiro próprio, clicando em Salvar.">
-  </picture>
+  <img src="docs/images/cover.png" width="100%" alt="Ghostab · Automação em segundo plano para o Chrome">
+</p>
+
+<p align="center">
+  <a href="#instalação"><b>Instalação</b></a> &nbsp;·&nbsp;
+  <a href="#primeira-automação">Primeira automação</a> &nbsp;·&nbsp;
+  <a href="#painel-da-extensão">Painel</a> &nbsp;·&nbsp;
+  <a href="#desempenho-e-comparação">Desempenho</a> &nbsp;·&nbsp;
+  <a href="CLI.md">Guia da CLI</a> &nbsp;·&nbsp;
+  <a href="#segurança">Segurança</a>
 </p>
 
 # Você fica na sua aba. O Ghostab trabalha na dele.
 
-O Ghostab é uma extensão de Chrome com CLI que automatiza o **Chrome que você já tem aberto**, com os seus logins. Ele abre telas, clica, preenche formulários, tira prints e grava GIFs em abas próprias, num grupo separado e em segundo plano, enquanto você continua trabalhando na sua.
-
-A versão atual é a 1.1.0, para macOS, Windows e Linux. Ela só pede Google Chrome e Node.js 18.2 ou mais novo, sem nenhuma dependência externa.
-
-Comece pela [instalação](#instalação), veja o [antes e depois](#antes-e-depois) da 1.0.0 para a 1.1.0 ou abra o [guia de comandos](CLI.md).
+O Ghostab conecta o terminal ao **Chrome que você já usa**, com suas sessões abertas. Ele trabalha em um grupo de abas separado, onde pode preencher formulários, clicar, tirar capturas e gravar GIFs enquanto você usa o navegador.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/demo-still.png">
@@ -19,7 +21,62 @@ Comece pela [instalação](#instalação), veja o [antes e depois](#antes-e-depo
   <img src="docs/images/demo-light.webp" width="100%" alt="Gravação do Ghostab preenchendo um formulário de pedido em 7 passos: cliente, data, frete, cupom, recado, caixa de seleção e o botão Enviar pedido. No fim, a página mostra Pedido enviado.">
 </picture>
 
-<sub>Filmado numa aba de verdade, com a versão 1.1.0 e uma pausa entre os passos. A borda, o aviso e o ponteiro são os do Ghostab. A faixa escura de baixo foi acrescentada para mostrar o passo em execução.</sub>
+<sub>Gravação da versão 1.1.0 em uma aba real. A faixa inferior identifica cada passo do pedido.</sub>
+
+## Instalação
+
+Você precisa do Chrome (ou Chromium no Linux), do [Node.js](https://nodejs.org) **18.2 ou mais recente** e de permissão para carregar extensões no modo de desenvolvedor. Funciona no macOS, Windows e Linux, sem pacotes extras.
+
+1. Baixe o projeto e entre na pasta.
+
+   ```sh
+   git clone https://github.com/realcaldeira/Ghostab.git
+   cd Ghostab
+   ```
+
+2. No Chrome, abra `chrome://extensions`, ative **Modo do desenvolvedor** e clique em **Carregar sem compactação**. Escolha a pasta do projeto e fixe o ícone do Ghostab na barra de extensões.
+3. Inicie a ponte local pelo terminal.
+
+   ```sh
+   npm start
+   ```
+
+Quando aparecer `"ready": true`, a extensão está conectada. Se aparecer `"ready": false`, confira a orientação em `fix` ou consulte [Problemas comuns](#problemas-comuns).
+
+A chave pública em `manifest.json` mantém o mesmo ID de extensão em todas as máquinas.
+
+### Primeira automação
+
+Imagine um formulário de teste com um campo **Nome** e um botão **Salvar**. Com sua aplicação rodando, abra a página em um grupo próprio. Troque o endereço pelo da sua aplicação.
+
+```sh
+node cli.cjs open "http://localhost:3000" --group "checkout"
+```
+
+Copie o `tabId` que o comando devolver e use no lugar de `123`. O primeiro comando lista os elementos interativos para você ajustar os nomes dos alvos.
+
+```sh
+node cli.cjs tree 123 interactive
+node cli.cjs fill "Nome" "Marina" 123
+node cli.cjs click "Salvar" 123
+node cli.cjs screenshot /tmp/pedido.png 123
+```
+
+No PowerShell do Windows, use `"$env:TEMP\pedido.png"` como destino da captura. Consulte as [pastas liberadas](#pastas-liberadas-para-prints-gifs-e-upload) para salvar em outro lugar.
+
+## Painel da extensão
+
+A **Visão geral** reúne abas, sessões, atalhos e ações recentes. Em **Aparência**, teste a cor do ponteiro, a borda e o texto do aviso na prévia.
+
+<table>
+<tr><th width="50%">Visão geral · Tema escuro</th><th width="50%">Aparência · Tema claro</th></tr>
+<tr>
+<td valign="top"><img src="docs/images/overview.png" width="100%" alt="Duas abas conectadas, atalhos para Loja e Pedidos e histórico de preenchimento, clique e captura."></td>
+<td valign="top"><img src="docs/images/appearance.png" width="100%" alt="Prévia de um clique em Salvar com seletor de cor, texto do aviso e controles de animação."></td>
+</tr>
+</table>
+
+<sub>Capturas da extensão em um perfil de teste na porta 3959. A ponte usa a porta 3939 por padrão.</sub>
 
 ## Como ele trabalha
 
@@ -28,120 +85,17 @@ Comece pela [instalação](#instalação), veja o [antes e depois](#antes-e-depo
 - **Tem travas.** Há uma lista de sites só de leitura (`protectedHosts`), `confirm` e `prompt` são recusados por padrão, segredos saem mascarados em logs e respostas, e capturas e uploads só usam as pastas liberadas.
 - **Não traz mais nada junto.** Dispensa Playwright, Cypress, navegador embutido e porta de depuração remota (`--remote-debugging-port`).
 
-## Antes e depois
-
-O mesmo formulário e o mesmo `batch` de 7 passos, uma vez em cada versão. **As duas responderam `ok` nos 7 passos, mas só a 1.1.0 enviou o pedido.**
-
-<table>
-<tr><th width="50%">Antes, na 1.0.0</th><th width="50%">Depois, na 1.1.0</th></tr>
-<tr>
-<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/form-1.0.0-dark.png"><img src="docs/images/form-1.0.0-light.png" width="100%" alt="Formulário depois da versão 1.0.0: faltam 3 campos para enviar. Entrega está vazia, Frete não foi escolhido, o Cupom tem só o primeiro número e o Recado mistura o texto antigo com o novo."></picture></td>
-<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/form-1.1.0-dark.png"><img src="docs/images/form-1.1.0-light.png" width="100%" alt="Formulário depois da versão 1.1.0: Pedido enviado, com os 6 campos certos."></picture></td>
-</tr>
-</table>
-
-| Campo | Ficou na 1.0.0 | Ficou na 1.1.0 |
-|---|---|---|
-| Cliente | Marina Duarte | Marina Duarte |
-| Entrega | vazio | **28/12/2026** |
-| Frete | Escolha | **Expresso** |
-| Cupom, dividido em caixas | só o 4 | **482913** |
-| Recado, num editor rico | Texto do pedido anteriorDeixar na portaria.true | **Deixar na portaria.** |
-| Conferi o endereço | marcado, mas o `true` também foi digitado no recado | **marcado** |
-| Enviar pedido | respondeu `ok` com o botão desabilitado | **pedido enviado** |
-
-A 1.0.0 até conseguia enviar este pedido com o `form-input`, campo por campo e caixa por caixa. O defeito era o `fill` e o `click` responderem `ok` sem ter feito o que foi pedido. A página foi escrita para esta comparação.
-
-<details>
-<summary>Ver os 7 passos enviados às duas versões</summary>
-
-```json
-{
-  "steps": [
-    { "action": "fill", "selector": "#cliente", "value": "Marina Duarte" },
-    { "action": "fill", "selector": "#entrega", "value": "2026-12-28" },
-    { "action": "fill", "selector": "#frete", "value": "Expresso" },
-    { "action": "fill", "selector": "#cupom input", "value": "482913" },
-    { "action": "fill", "selector": "#recado", "value": "Deixar na portaria." },
-    { "action": "fill", "selector": "#aceite", "value": "true" },
-    { "action": "click", "text": "Enviar pedido" }
-  ]
-}
-```
-
-Com o JSON salvo em arquivo, o comando é `node cli.cjs batch pedido.json <tabId>`.
-
-</details>
-
-### Quanto cada versão acerta
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/accuracy-dark.svg">
-  <img src="docs/images/accuracy-light.svg" width="100%" alt="Acertos da 1.0.0 para a 1.1.0. Cliques e preenchimentos certos em páginas montadas por sorteio: de 66% para 96%. Fluxos com bibliotecas de componentes: de 47% para 100%. Checagens de ponta a ponta: de 18% para 100%. Sequências de teclas barradas num site só de leitura: de 0% para 100%.">
-</picture>
-
-Nas páginas montadas por sorteio, as ações no elemento errado caíram de 25% (285 de 1.152) para 1% (12 de 1.152). As checagens de ponta a ponta nasceram de defeitos encontrados na 1.0.0, então os 18% não medem a qualidade geral dela.
-
-### Quanto tempo cada uma leva
-
-| Mediana, em ms | 1.0.0 | 1.1.0 | Na prática |
-|---|---:|---:|---|
-| Clique com outra aba ocupada por 3 segundos | 2.864,5 | **59,2** | 48 vezes mais rápido |
-| Clique numa página com 24 mil células | 105,2 | **83,5** | 21% mais rápido |
-| Captura de tela | 95,2 | 91,5 | igual |
-| Clique por texto | 57,2 | 58,6 | igual |
-| Ler os elementos interativos da página | 4,3 | 5,0 | igual |
-| Preencher um campo | **19,1** | 70,3 | 51 ms a mais |
-| Lote com 8 ações e 1 print | **232,8** | 355,3 | 123 ms a mais |
-| Clicar num alvo que não existe | **4,6** | 1.032,0 | 1 s a mais |
-
-Onde a 1.1.0 é mais lenta, o tempo foi trocado por acerto. O `fill` só digita depois de conferir que o campo continua no lugar e recebeu o foco, e um alvo que não existe é esperado por cerca de 1 segundo, porque pode estar a caminho.
-
-As tabelas completas estão em [Desempenho e comparação](#desempenho-e-comparação), e a lista do que mudou, em [Novidades da 1.1.0](#novidades-da-110).
-
-## Instalação
-
-Leva cerca de 2 minutos. Você precisa de:
-
-- **macOS**, **Windows** ou **Linux** com Google Chrome (ou Chromium no Linux).
-- [Node.js](https://nodejs.org) 18.2 ou mais novo. Confira com `node --version`.
-- Permissão para carregar extensão sem compactação no modo de desenvolvedor do Chrome.
-
-Com isso em mãos:
-
-1. Clone o repositório:
-
-   ```sh
-   git clone https://github.com/realcaldeira/Ghostab.git
-   cd Ghostab
-   ```
-
-2. No Chrome, abra `chrome://extensions`, ative **Modo do desenvolvedor** (canto superior direito) e clique em **Carregar sem compactação**, escolhendo a pasta clonada.
-3. Fixe o ícone do Ghostab na barra de extensões do Chrome.
-4. No terminal, dentro da pasta:
-
-   ```sh
-   npm start
-   ```
-
-   Deve retornar `"ready": true`. Se retornar `"ready": false`, o campo `fix` indica o que falta.
-
-O ID da extensão é determinístico (definido pela chave pública em `manifest.json`), funcionando igual em qualquer máquina sem configuração adicional.
-
 ## Comandos úteis
 
-```sh
-node cli.cjs start                             # sobe a ponte local e valida a extensão
-node cli.cjs stop                              # encerra a ponte local (restart reinicia)
-node cli.cjs status                            # verifica estado da ponte e conexão
-node cli.cjs help                              # imprime o guia completo (CLI.md)
-node cli.cjs open "http://localhost:3000"      # abre uma aba no grupo Ghostab
-node cli.cjs tabs                              # lista as abas do Chrome e o grupo de cada uma
-node cli.cjs tree <tabId> interactive          # lê a árvore de elementos interativos com ref_N
-node cli.cjs click ref_7 <tabId>               # clica no elemento via CDP
-node cli.cjs screenshot /tmp/tela.png <tabId>  # tira um print da aba
-node cli.cjs settings                          # mostra as preferências atuais
-```
+| Quero… | Comando |
+|---|---|
+| Consultar a conexão | `node cli.cjs status` |
+| Listar abas e grupos | `node cli.cjs tabs` |
+| Clicar pela referência mostrada por `tree` | `node cli.cjs click ref_7 123` |
+| Ver preferências | `node cli.cjs settings` |
+| Fechar a aba de teste | `node cli.cjs close 123` |
+| Encerrar a ponte | `node cli.cjs stop` |
+| Abrir a ajuda no terminal | `node cli.cjs help` |
 
 A referência completa de comandos, lote (`batch`), gravação de GIF (`record-start` / `record-stop`) e tratamento de erros está em [`CLI.md`](CLI.md).
 
@@ -227,6 +181,122 @@ node cli.cjs silent-debugger off
 
 ## Desempenho e comparação
 
+### Capturas de tela
+
+A mediana para salvar um PNG da área visível caiu de **101,9 para 41,7 ms**. São **59% menos tempo** para obter a mesma imagem. Na captura de página inteira, o tempo variou pouco.
+
+<img src="docs/images/capture-times.svg" width="100%" alt="Medianas antes e depois em ms. PNG de 101,9 para 41,7. Após mudança de tela de 103,0 para 45,4. JPEG de 108,8 para 47,6. Zoom de 125% de 109,6 para 51,5. Recorte de 109,5 para 56,6. Página inteira de 134,9 para 133,2.">
+
+**Qualidade.** Os 270 pares de arquivos foram idênticos byte a byte. A comparação pixel a pixel dos 225 pares em PNG também encontrou zero diferenças.
+
+**Como medimos.** Usamos páginas locais em abas de segundo plano no Chrome for Testing 160. Após três rodadas de aquecimento, alternamos a ordem das versões em 45 rodadas por cenário. O tempo inclui a passagem pela ponte e a gravação em disco. Os resultados podem variar conforme a máquina e a página.
+
+### Automações
+
+| Operação | Antes | Depois | Redução do tempo |
+|---|---:|---:|---:|
+| Selecionar uma opção | 537,1 ms | **72,2 ms** | 87% |
+| Clicar | 67,3 ms | **34,3 ms** | 49% |
+| Preencher um campo | 68,4 ms | **38,3 ms** | 44% |
+| Passar o ponteiro | 60,5 ms | **33,5 ms** | 45% |
+| Executar 8 ações e uma captura em lote | 425,7 ms | **270,2 ms** | 37% |
+
+As medianas desta tabela vêm de um ensaio separado de 45 rodadas por operação, anterior à otimização das capturas. O tempo do lote já inclui a captura daquela etapa.
+
+**Validação atual.** Foram 70 testes unitários e 132 checagens de ponta a ponta. Veja [como executar os testes](#atualizar-e-testar).
+
+<details>
+<summary><b>O que cada suíte valida</b>, 132 de 132 checagens</summary>
+<br>
+
+| Suíte de `npm run test:e2e` | O que valida | Resultado |
+|---|---|---:|
+| Clique, arraste e rolagem | alvo certo entre parecidos, coberto, desabilitado, sob cabeçalho fixo, dentro de web component ou de painel com rolagem; arraste nativo do HTML5 | **45 / 45** |
+| Campos e teclado | `fill`, `type` e `key` em campo escondido, travado ou coberto, editor rico, data, etiquetas e código dividido em caixas; atalhos e repetição | **25 / 25** |
+| Leitura, seleção e captura | `text`, `find`, `ref_N`, `js`, `toasts`, `select` com lista virtual, `upload`, `screenshot`, `zoom`, página inteira e GIF | **21 / 21** |
+| Segurança e travas | site só de leitura diante de clique, tecla, texto, `js`, `upload`, arraste, login e `iframe`; senha e token mascarados; `tabId` inválido recusado | **16 / 16** |
+| Espera, navegação e diálogos | página seguinte, página que não termina de carregar, `wait-for-network`, `onDialog` e pergunta de saída | **14 / 14** |
+| Abas em paralelo, lote e cancelamento | aba ocupada não segura as outras, `reload` e `detach-all` respeitam o comando em andamento, comando cancelado não é executado | **11 / 11** |
+| **Total** | | **132 / 132** |
+
+</details>
+
+## Antes e depois
+
+Comparação histórica entre as versões **1.0.0 e 1.1.0**, anterior às otimizações acima.
+
+<details>
+<summary><b>O mesmo pedido nas duas versões</b> · Capturas, passos e resultados</summary>
+
+O mesmo formulário e o mesmo `batch` de 7 passos, uma vez em cada versão. **As duas responderam `ok` nos 7 passos, mas só a 1.1.0 enviou o pedido.**
+
+<table>
+<tr><th width="50%">Antes, na 1.0.0</th><th width="50%">Depois, na 1.1.0</th></tr>
+<tr>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/form-1.0.0-dark.png"><img src="docs/images/form-1.0.0-light.png" width="100%" alt="Formulário depois da versão 1.0.0: faltam 3 campos para enviar. Entrega está vazia, Frete não foi escolhido, o Cupom tem só o primeiro número e o Recado mistura o texto antigo com o novo."></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/form-1.1.0-dark.png"><img src="docs/images/form-1.1.0-light.png" width="100%" alt="Formulário depois da versão 1.1.0: Pedido enviado, com os 6 campos certos."></picture></td>
+</tr>
+</table>
+
+| Campo | Ficou na 1.0.0 | Ficou na 1.1.0 |
+|---|---|---|
+| Cliente | Marina Duarte | Marina Duarte |
+| Entrega | vazio | **28/12/2026** |
+| Frete | Escolha | **Expresso** |
+| Cupom, dividido em caixas | só o 4 | **482913** |
+| Recado, num editor rico | Texto do pedido anteriorDeixar na portaria.true | **Deixar na portaria.** |
+| Conferi o endereço | marcado, mas o `true` também foi digitado no recado | **marcado** |
+| Enviar pedido | respondeu `ok` com o botão desabilitado | **pedido enviado** |
+
+A 1.0.0 até conseguia enviar este pedido com o `form-input`, campo por campo e caixa por caixa. O defeito era o `fill` e o `click` responderem `ok` sem ter feito o que foi pedido. A página foi escrita para esta comparação.
+
+<details>
+<summary>Ver os 7 passos enviados às duas versões</summary>
+
+```json
+{
+  "steps": [
+    { "action": "fill", "selector": "#cliente", "value": "Marina Duarte" },
+    { "action": "fill", "selector": "#entrega", "value": "2026-12-28" },
+    { "action": "fill", "selector": "#frete", "value": "Expresso" },
+    { "action": "fill", "selector": "#cupom input", "value": "482913" },
+    { "action": "fill", "selector": "#recado", "value": "Deixar na portaria." },
+    { "action": "fill", "selector": "#aceite", "value": "true" },
+    { "action": "click", "text": "Enviar pedido" }
+  ]
+}
+```
+
+Com o JSON salvo em arquivo, o comando é `node cli.cjs batch pedido.json <tabId>`.
+
+</details>
+
+### Quanto cada versão acerta
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/accuracy-dark.svg">
+  <img src="docs/images/accuracy-light.svg" width="100%" alt="Acertos da 1.0.0 para a 1.1.0. Cliques e preenchimentos certos em páginas montadas por sorteio: de 66% para 96%. Fluxos com bibliotecas de componentes: de 47% para 100%. Checagens de ponta a ponta: de 18% para 100%. Sequências de teclas barradas num site só de leitura: de 0% para 100%.">
+</picture>
+
+Nas páginas montadas por sorteio, as ações no elemento errado caíram de 25% (285 de 1.152) para 1% (12 de 1.152). As checagens de ponta a ponta nasceram de defeitos encontrados na 1.0.0, então os 18% não medem a qualidade geral dela.
+
+### Quanto tempo cada uma leva
+
+| Mediana, em ms | 1.0.0 | 1.1.0 | Na prática |
+|---|---:|---:|---|
+| Clique com outra aba ocupada por 3 segundos | 2.864,5 | **59,2** | 48 vezes mais rápido |
+| Clique numa página com 24 mil células | 105,2 | **83,5** | 21% mais rápido |
+| Captura de tela | 95,2 | 91,5 | igual |
+| Clique por texto | 57,2 | 58,6 | igual |
+| Ler os elementos interativos da página | 4,3 | 5,0 | igual |
+| Preencher um campo | **19,1** | 70,3 | 51 ms a mais |
+| Lote com 8 ações e 1 print | **232,8** | 355,3 | 123 ms a mais |
+| Clicar num alvo que não existe | **4,6** | 1.032,0 | 1 s a mais |
+
+Onde a 1.1.0 é mais lenta, o tempo foi trocado por acerto. O `fill` só digita depois de conferir que o campo continua no lugar e recebeu o foco, e um alvo que não existe é esperado por cerca de 1 segundo, porque pode estar a caminho.
+
+</details>
+
 Tudo foi medido numa bancada local, em Chrome de verdade. O maior desvio em relação ao centro do alvo, em 30 cliques, foi de **0,44 px** nas duas versões, incluindo um botão de `14×14 px`.
 
 <details>
@@ -277,22 +347,6 @@ Onde a 1.1.0 é mais lenta, o tempo foi trocado por acerto: o `fill` só digita 
 - As checagens de ponta a ponta nasceram de defeitos encontrados na 1.0.0, e algumas usam comandos que ela não tem. O 23 não mede a qualidade geral dela.
 - Dos 12 erros que restam nas páginas sorteadas, 5 são textos em linhas de tabela clicáveis por inteiro, em que o teste registra o clique como sendo da linha, e 7 são textos cobertos só por um enfeite (`::after`) da própria moldura.
 - Só a bancada de ponta a ponta está no repositório. As outras medições usaram scripts avulsos.
-
-</details>
-
-<details>
-<summary><b>O que cada suíte valida</b>, 130 de 130 checagens</summary>
-<br>
-
-| Suíte de `npm run test:e2e` | O que valida | Resultado |
-|---|---|---:|
-| Clique, arraste e rolagem | alvo certo entre parecidos, coberto, desabilitado, sob cabeçalho fixo, dentro de web component ou de painel com rolagem; arraste nativo do HTML5 | **45 / 45** |
-| Campos e teclado | `fill`, `type` e `key` em campo escondido, travado ou coberto, editor rico, data, etiquetas e código dividido em caixas; atalhos e repetição | **25 / 25** |
-| Leitura, seleção e captura | `text`, `find`, `ref_N`, `js`, `toasts`, `select` com lista virtual, `upload`, `screenshot`, `zoom`, página inteira e GIF | **19 / 19** |
-| Segurança e travas | site só de leitura diante de clique, tecla, texto, `js`, `upload`, arraste, login e `iframe`; senha e token mascarados; `tabId` inválido recusado | **16 / 16** |
-| Espera, navegação e diálogos | página seguinte, página que não termina de carregar, `wait-for-network`, `onDialog` e pergunta de saída | **14 / 14** |
-| Abas em paralelo, lote e cancelamento | aba ocupada não segura as outras, `reload` e `detach-all` respeitam o comando em andamento, comando cancelado não é executado | **11 / 11** |
-| **Total** | | **130 / 130** |
 
 </details>
 
@@ -360,7 +414,7 @@ As perguntas fechadas abaixo foram avaliadas pelo modelo **Google Decision 1** (
 - **Sites só de leitura mais protegidos:** o bloqueio vale dentro de `iframe` e quando a página muda no meio do comando, para clique, tecla, arraste, `js`, `upload` e login automático.
 - **Segredos fora da tela:** a senha digitada num web component não aparece mais no rótulo da ação, nem o token de uma URL no `console`.
 - **Comandos novos:** `stop`, `restart`, `--tab <tabId>` em qualquer lugar da linha, `drag` por `ref_N` ou coordenada e `settings <lista> --clear`. O `start` avisa em `outdated` quando a ponte ou a extensão no ar é mais antiga que o código.
-- **Testes:** 66 de unidade (`npm test`) e 130 checagens de ponta a ponta (`npm run test:e2e`).
+- **Testes na publicação da 1.1.0:** 66 de unidade (`npm test`) e 130 checagens de ponta a ponta (`npm run test:e2e`).
 
 ### Para quem vem da 1.0.0
 

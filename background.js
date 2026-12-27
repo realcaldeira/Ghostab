@@ -32,21 +32,17 @@ let bridgeLoopRunning = false;
 let bridgeConnected = false;
 let lastContact = null;
 const actionHistory = [];
+let badgeText;
 
 function updateBadge() {
   if (!chrome.action || !chrome.action.setBadgeText) return;
   const cdpCount = typeof cdpSessions !== "undefined" ? cdpSessions.size : 0;
-  if (cdpCount > 0) {
-    chrome.action.setBadgeText({ text: "CDP" }).catch(() => {});
-    chrome.action.setBadgeBackgroundColor({ color: "#FF7A00" }).catch(() => {});
-    return;
-  }
-  if (bridgeConnected) {
-    chrome.action.setBadgeText({ text: "ON" }).catch(() => {});
-    chrome.action.setBadgeBackgroundColor({ color: "#16A34A" }).catch(() => {});
-    return;
-  }
-  chrome.action.setBadgeText({ text: "" }).catch(() => {});
+  const text = cdpCount > 0 ? "CDP" : bridgeConnected ? "ON" : "";
+  if (text === badgeText) return;
+  badgeText = text;
+  const retry = () => { badgeText = undefined; };
+  chrome.action.setBadgeText({ text }).catch(retry);
+  if (text) chrome.action.setBadgeBackgroundColor({ color: cdpCount > 0 ? "#FF7A00" : "#16A34A" }).catch(retry);
 }
 
 const tabsWithNotice = new Set();
@@ -62,9 +58,12 @@ function notifyWorking(tabId) {
 }
 
 function syncWorkingNotice() {
-  const attachedTabIds = typeof cdpSessions !== "undefined" ? Array.from(cdpSessions.keys()) : [];
-  for (const tabId of new Set([...tabsWithNotice, ...attachedTabIds])) {
-    notifyWorking(tabId);
+  if (typeof cdpSessions === "undefined") return;
+  for (const tabId of tabsWithNotice) {
+    if (!cdpSessions.has(tabId)) notifyWorking(tabId);
+  }
+  for (const tabId of cdpSessions.keys()) {
+    if (!tabsWithNotice.has(tabId)) notifyWorking(tabId);
   }
 }
 
@@ -158,6 +157,7 @@ function isAutoLoginUrl(url) {
 }
 
 async function saveSetting(key, value) {
+  const previous = settings;
   if (key === "reset") {
     const kept = Object.fromEntries(keptOnReset.map((name) => [name, settings[name]]));
     settings = { ...defaultSettings, ...kept };
@@ -171,7 +171,10 @@ async function saveSetting(key, value) {
     await chrome.storage.local.set({ [key]: normalized.value });
     settings = { ...settings, [key]: normalized.value };
   }
-  await syncOpenGroups().catch(() => {});
+  const cursorKeys = ["showCursor", "showLabels", "showNotice", "accentColor", "noticeText"];
+  if (cursorKeys.some((name) => previous[name] !== settings[name])) {
+    await syncOpenGroups().catch(() => {});
+  }
   return { ok: true, settings };
 }
 
@@ -247,17 +250,14 @@ function recordHistory(command, output) {
 
 async function buildPopupState() {
   const allGroups = await chrome.tabGroups.query({});
-  const testGroups = allGroups.filter((g) => isTestGroup(g.title));
-  let tabCount = 0;
-  for (const group of testGroups) {
-    const tabs = await chrome.tabs.query({ groupId: group.id });
-    tabCount += tabs.length;
-  }
+  const groups = allGroups.filter((group) => isTestGroup(group.title));
+  const groupIds = new Set(groups.map((group) => group.id));
+  const tabs = groups.length ? await chrome.tabs.query(groups.length === 1 ? { groupId: groups[0].id } : {}) : [];
   return {
     version: chrome.runtime.getManifest().version,
     bridgeConnected,
     lastContact,
-    tabsInGroup: tabCount,
+    tabsInGroup: tabs.filter((tab) => groupIds.has(tab.groupId)).length,
     cdpSessions: typeof cdpSessions !== "undefined" ? cdpSessions.size : 0,
     history: actionHistory.slice(),
     settings
@@ -308,7 +308,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, respond) => {
     respond({ error: "invalid-origin" });
     return;
   }
-  settingsReady.then(() => handle(message)).finally(syncWorkingNotice).then(respond).catch((error) => {
+  settingsReady.then(() => handle(message)).then(respond).catch((error) => {
     respond({ error: String(error && error.message ? error.message : error) });
   });
   return true;
@@ -464,8 +464,6 @@ function deadlineOf(item) {
 
 async function answerCommand(item, output) {
   recordHistory(item.command, output);
-  updateBadge();
-  syncWorkingNotice();
   await postReply(item.id, output).catch(() => postReply(item.id, {
     error: "reply-too-large-or-refused",
     hint: "use um arquivo .jpg, scale menor ou screenshot sem página inteira"

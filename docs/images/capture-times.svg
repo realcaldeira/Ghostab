@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 438" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif">
+  <title id="title">Tempo de captura em milissegundos</title>
+  <desc id="desc">Medianas de 45 rodadas por cenário. A captura PNG caiu de 101,9 para 41,7 ms. A captura de página inteira teve pouca variação.</desc>
+  <rect width="960" height="438" rx="22" fill="#141e40"/>
+  <g fill="#f5f7ff">
+    <text x="32" y="47" font-size="24" font-weight="700">Tempo de captura</text>
+    <text x="32" y="75" font-size="16" fill="#c0cceb">Mediana em ms · 45 rodadas</text>
+    <g font-size="17" text-anchor="end">
+      <circle cx="735" cy="62" r="6" fill="#98a9dc"/>
+      <text x="798" y="68">Antes</text>
+      <circle cx="840" cy="62" r="6" fill="#ffb191"/>
+      <text x="913" y="68">Depois</text>
+    </g>
+    <path d="M32 99H928M32 360H928" stroke="#334268"/>
+    <g font-size="18" font-weight="500">
+      <text x="32" y="138">PNG</text>
+      <text x="32" y="190">Depois de alterar a tela</text>
+      <text x="32" y="242">JPEG</text>
+      <text x="32" y="294">Zoom de 125%</text>
+      <text x="32" y="346">Recorte de região</text>
+      <text x="32" y="398">Página inteira</text>
+    </g>
+    <g transform="translate(266)" fill="#98a9dc">
+      <rect y="116" width="336" height="11" rx="5"/>
+      <rect y="168" width="340" height="11" rx="5"/>
+      <rect y="220" width="359" height="11" rx="5"/>
+      <rect y="272" width="362" height="11" rx="5"/>
+      <rect y="324" width="361" height="11" rx="5"/>
+      <rect y="376" width="445" height="11" rx="5"/>
+    </g>
+    <g transform="translate(266)" fill="#ffb191">
+      <rect y="132" width="138" height="11" rx="5"/>
+      <rect y="184" width="150" height="11" rx="5"/>
+      <rect y="236" width="157" height="11" rx="5"/>
+      <rect y="288" width="170" height="11" rx="5"/>
+      <rect y="340" width="187" height="11" rx="5"/>
+      <rect y="392" width="440" height="11" rx="5"/>
+    </g>
+    <g font-size="19" text-anchor="end" style="font-variant-numeric:tabular-nums">
+      <text fill="#cfdbff">
+        <tspan x="798" y="138">101,9</tspan>
+        <tspan x="798" y="190">103,0</tspan>
+        <tspan x="798" y="242">108,8</tspan>
+        <tspan x="798" y="294">109,6</tspan>
+        <tspan x="798" y="346">109,5</tspan>
+        <tspan x="798" y="398">134,9</tspan>
+      </text>
+      <text fill="#ffb191" font-weight="700">
+        <tspan x="913" y="138">41,7</tspan>
+        <tspan x="913" y="190">45,4</tspan>
+        <tspan x="913" y="242">47,6</tspan>
+        <tspan x="913" y="294">51,5</tspan>
+        <tspan x="913" y="346">56,6</tspan>
+        <tspan x="913" y="398">133,2</tspan>
+      </text>
+    </g>
+  </g>
+</svg>
