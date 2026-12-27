@@ -790,6 +790,31 @@ check("zoom avisa região inválida e aceita região ausente", "/", async ({ cli
   return invalid.error === "invalid-region" && absent.ok && empty.ok ? "" : show([invalid, absent, empty]);
 });
 
+check("screenshot-full captures changes below the viewport without scrolling", "/two", async ({ cli, js, tab, workDir, writeJson }) => {
+  const file = path.join(workDir, "full.png");
+  await js("document.body.style.margin = '0'; document.body.innerHTML = '<div style=\"height:2900px\"></div><footer style=\"height:100px\"></footer>'");
+  const capture = async (color) => {
+    await js("document.querySelector('footer').style.background = '" + color + "'");
+    const shot = await cli("screenshot-full", file, tab);
+    if (!shot.ok) throw new Error(show(shot));
+    const png = fs.readFileSync(file).toString("base64");
+    const code = `(async () => {
+      const image = new Image();
+      image.src = "data:image/png;base64,${png}";
+      await image.decode();
+      const ctx = new OffscreenCanvas(1, 1).getContext("2d");
+      ctx.drawImage(image, -100, -2950);
+      return [image.naturalHeight, window.scrollY, ...ctx.getImageData(0, 0, 1, 1).data];
+    })()`;
+    const command = writeJson("read-footer.json", { action: "js", tabId: tab, code });
+    return (await cli("json", "@" + command)).value;
+  };
+  const red = [3000, 0, 255, 0, 0, 255];
+  const blue = [3000, 0, 0, 0, 255, 255];
+  const pixels = [await capture("red"), await capture("blue"), await capture("red")];
+  return show(pixels) === show([red, blue, red]) ? "" : show(pixels);
+});
+
 check("screenshot reflects consecutive changes without altering a stable PNG", "/two", async ({ cli, js, tab, workDir }) => {
   const file = path.join(workDir, "frame.png");
   const capture = async (color) => {
