@@ -3,6 +3,7 @@ const groupColors = ["orange", "blue", "green", "purple", "cyan", "pink", "yello
 const homeUrl = "http://localhost:3000";
 const createdTabs = new Set();
 const stabilityCheckMs = 40;
+const firstPositionCheckMs = 17;
 const maxStabilityChecks = 8;
 const settleLimitMs = 1000;
 const focusLimitMs = 320;
@@ -17,7 +18,7 @@ const deadlineMarginMs = 250;
 const lateLoadMs = 2000;
 const closeLimitMs = 5000;
 const aliveLimitMs = 1000;
-const pageHelpersVersion = 4;
+const pageHelpersVersion = 5;
 
 function isTestGroup(title) {
   const text = String(title || "");
@@ -825,7 +826,7 @@ async function callUntilSettled(message, name, request, limitMs, onPass = () => 
     });
     if (!outcome || !outcome.settling) return outcome;
     state = { ...state, ...outcome.state };
-    await sleep(stabilityCheckMs);
+    await sleep(outcome.checkPositionSoon ? firstPositionCheckMs : stabilityCheckMs);
     await waitForDocument(await getExistingTab(message.tabId));
     // A passada que ficou presa até a página seguinte carregar não gasta sozinha o tempo de esperar pelo alvo.
     waitedMs = outcome.hasAdvanced ? 0 : waitedMs + Math.min(Date.now() - beganAt, maxPassMs);
@@ -1296,20 +1297,43 @@ async function scrollPage(message) {
   return { tabId: tab.id, ...(data || { error: "no-response" }) };
 }
 
-function waitForPaint(tabId) {
+function waitForPaint(tabId, checkStability) {
   return runInTab(
     tabId,
-    async (limitMs) => {
-      const visibleImages = Array.from(document.images).filter((image) => {
-        const r = image.getBoundingClientRect();
+    async (limitMs, checkStability) => {
+      const within = async (promise, ms) => {
+        let timer;
+        const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms); });
+        try {
+          return await Promise.race([promise, timeout]);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      const inView = (element) => {
+        const r = element.getBoundingClientRect();
         return r.width > 0 && r.bottom > 0 && r.top < window.innerHeight;
-      });
-      const decoded = Promise.all(visibleImages.map((image) => image.decode().catch(() => null)));
-      await Promise.race([decoded, new Promise((resolve) => setTimeout(resolve, limitMs))]);
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      return true;
+      };
+      const images = Array.from(document.images).filter(inView);
+      const decoding = images.map((image) => image.decode().then(() => true, () => false));
+      const decoded = await within(Promise.all(decoding), limitMs);
+      const painted = new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))));
+      if (!checkStability || !decoded || !decoded.every(Boolean)) {
+        await painted;
+        return false;
+      }
+      let changed = false;
+      const observer = new MutationObserver(() => { changed = true; });
+      observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+      const ready = await within(painted, limitMs + 500);
+      observer.disconnect();
+      return ready && !changed
+        && document.readyState === "complete" && document.fonts.status === "loaded"
+        && !document.getAnimations().some((animation) => animation.playState === "running")
+        && !images.some((image) => /\.gif(?:[?#]|$)|^data:image\/gif/i.test(image.currentSrc))
+        && !Array.from(document.querySelectorAll("video, canvas, iframe, object, embed")).some(inView);
     },
-    [paintSettleLimitMs]
+    [paintSettleLimitMs, checkStability]
   ).catch(() => false);
 }
 
@@ -1345,9 +1369,10 @@ async function screenshotTab(message) {
   let dimensions = {};
   try {
     if (message.delayMs) await sleep(Number(message.delayMs) || 0);
-    await Promise.race([waitForPaint(tab.id), sleep(paintSettleLimitMs + 500)]);
-    if (hasCdp() && message.cdp !== false) {
-      const shot = await cdpScreenshot(tab.id, Boolean(message.fullPage), screenshotOptions(message));
+    const useCdp = usesCdp(message);
+    const stable = await Promise.race([waitForPaint(tab.id, useCdp && !message.fullPage), sleep(paintSettleLimitMs + 500)]);
+    if (useCdp) {
+      const shot = await cdpScreenshot(tab.id, Boolean(message.fullPage), screenshotOptions(message), stable);
       base64 = shot.imageBase64 || "";
       if (!base64) return { error: "screenshot-no-response", tabId: tab.id };
       dimensions = { format: shot.format, width: shot.width, height: shot.height, resize: shot.resize };
@@ -1409,7 +1434,8 @@ async function selectAntdOption(message) {
   const field = await locateAndClick(message, fieldSpec, "Abrindo seletor", {}, guard);
   if (field.error === "element-not-found") return { error: "select-not-found" };
   if (field.error) return field;
-  await sleep(280);
+  const ready = await callPage(tab.id, "selectReady", option, Boolean(message.search)).catch(() => false);
+  if (!ready) await sleep(280);
   if (message.search) await searchOption(message, option, field.cdp, guard);
   const chosen = await locateAndClick(message, { option }, "Selecionando", {}, guard);
   // Sem a opção, a lista aberta ficaria por cima do resto da página.
@@ -1431,10 +1457,11 @@ async function searchOption(message, option, cdp, guard) {
 }
 
 async function closeOpenSelect(tabId) {
+  const isOpen = () => runInTab(tabId, () => Boolean(document.querySelector(".ant-select-open"))).catch(() => false);
+  if (!(await isOpen())) return;
   await sleep(120);
-  const stillOpen = await runInTab(tabId, () => Boolean(document.querySelector(".ant-select-open"))).catch(() => false);
   // Com a lista já fechada, o Escape iria para o modal em volta e fecharia o formulário.
-  if (!stillOpen) return;
+  if (!(await isOpen())) return;
   if (hasCdp()) await cdpKey(tabId, "Escape", 0).catch(() => {});
   await runInTab(tabId, () => {
     const openSelectInput = document.querySelector(".ant-select-open input");

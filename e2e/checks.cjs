@@ -573,6 +573,23 @@ check("select abre o campo de nome exato e não manda Escape com a lista já fec
   return show(seen) === '["city",[]]' ? "" : show([seen, chosen]);
 });
 
+check("select waits for the exact option and lets the menu finish closing", "/select", async ({ cli, js, tab }) => {
+  await js(`document.getElementById("city").parentElement.addEventListener("mousedown", (event) => {
+    const field = event.currentTarget;
+    const option = document.querySelector('[role="option"]');
+    option.textContent = "Recife Norte";
+    setTimeout(() => { option.textContent = "Recife"; }, 120);
+    option.onclick = () => {
+      window.picked = option.textContent;
+      option.remove();
+      setTimeout(() => field.classList.remove("ant-select-open"), 60);
+    };
+  }), 1`);
+  const chosen = await cli("select", "Cidade", "Recife", tab);
+  const seen = await js("[window.picked, window.keys, document.querySelectorAll('.ant-select-open').length]");
+  return show(seen) === '["Recife",[],0]' && chosen.option === "Recife" ? "" : show([seen, chosen]);
+});
+
 check("select acha a opção que só aparece rolando e prefere o nome exato", "/long-select", async ({ cli, js, tab }) => {
   const picked = [];
   for (const option of ["Porto", "Vila", "Cidade 39"]) {
@@ -771,6 +788,20 @@ check("zoom avisa região inválida e aceita região ausente", "/", async ({ cli
   const absent = await json({ action: "screenshot", file: path.join(workDir, "sem-regiao.png"), region: null, tabId: tab });
   const empty = await json({ action: "screenshot", file: path.join(workDir, "regiao-vazia.png"), region: [], tabId: tab });
   return invalid.error === "invalid-region" && absent.ok && empty.ok ? "" : show([invalid, absent, empty]);
+});
+
+check("screenshot reflects consecutive changes without altering a stable PNG", "/two", async ({ cli, js, tab, workDir }) => {
+  const file = path.join(workDir, "frame.png");
+  const capture = async (color) => {
+    await js("document.body.style.background = '" + color + "'");
+    const shot = await cli("screenshot", file, tab);
+    if (!shot.ok) throw new Error(show(shot));
+    return fs.readFileSync(file);
+  };
+  const first = await capture("red");
+  const second = await capture("blue");
+  const third = await capture("red");
+  return !first.equals(second) && first.equals(third) ? "" : "unexpected screenshot contents";
 });
 
 check("screenshot e zoom gravam arquivo", "/", async ({ cli, tab, workDir }) => {

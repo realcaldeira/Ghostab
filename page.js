@@ -1,4 +1,4 @@
-if (!window.__ghostabPage || window.__ghostabPage.version !== 4) {
+if (!window.__ghostabPage || window.__ghostabPage.version !== 5) {
   const elementByRef = new Map();
   const closedRoots = new WeakMap();
   const dragOffsets = new Map();
@@ -375,7 +375,8 @@ if (!window.__ghostabPage || window.__ghostabPage.version !== 4) {
     const isStill = !isFirstSight && rect.every((value, i) => Math.abs(value - previousRect[i]) < 1);
     const isMoving = movement === "ending" || (!isStill && movement !== "endless");
     if ((isMoving || isBlocked) && (mayWait || isFirstSight)) {
-      return { settling: true, hasAdvanced: isFirstSight, state: { previousRect: rect } };
+      const checkPositionSoon = isFirstSight && !movement && !isBlocked;
+      return { settling: true, hasAdvanced: isFirstSight, checkPositionSoon, state: { previousRect: rect } };
     }
     const point = clickablePoint(el);
     if (!point && !hasScrolled) {
@@ -547,6 +548,17 @@ if (!window.__ghostabPage || window.__ghostabPage.version !== 4) {
   const optionName = (el) => clean(el.textContent);
 
   const optionsNamed = (name) => named(openOptions(), name, (el) => [optionName(el)]);
+
+  const selectReady = (option, search) => {
+    const field = byRef("target")?.closest(".ant-select-open");
+    if (!field) return false;
+    if (search) {
+      const focused = focusedElement();
+      return field.contains(focused) && acceptsText(focused);
+    }
+    const wanted = fold(option);
+    return openOptions().some((el) => fold(optionName(el)) === wanted && !isDisabled(el));
+  };
 
   // Depois de rolar, as opções novas demoram um instante para entrar, e a parte visível da lista fica com um vão.
   const isDrawn = (list, row) => {
@@ -1040,12 +1052,13 @@ if (!window.__ghostabPage || window.__ghostabPage.version !== 4) {
   }, true);
 
   window.__ghostabPage = {
-    version: 4,
+    version: 5,
     register,
     byRef,
     moveCursor,
     pointAt,
     checkPoint,
+    selectReady,
     locate,
     syntheticClick,
     syntheticKey,

@@ -46,6 +46,7 @@ function loadBackground({ bridge = null, abandoned = false, pendingDelayMs = 0, 
   };
   const globals = { chrome, setTimeout: quickTimeout, importScripts() {}, setInterval() {}, AbortController, fetch, ...extraGlobals };
   return load(["actions.js", "background.js"], [
+    "chrome", "buildPopupState", "onCdpChange",
     "handle", "runInTurn", "tabsUsedBy", "laneTails", "normalizeSetting", "saveSetting", "urlMatchesHostList", "summarizeCommand", "detachIdleSessions",
     "replaceHandle: (run) => { handle = run; }"
   ], globals);
@@ -111,7 +112,8 @@ function loadCdp({ holdDetach = false, ...globals } = {}) {
     tabs: { onRemoved: event }
   };
   const session = load(["cdp.js"], [
-    "ensureCdp", "detachCdp", "detachAllCdp", "cdpSessions", "cdpClick", "cdpDrag", "cdpType", "cdpKeys"
+    "ensureCdp", "detachCdp", "detachAllCdp", "cdpSessions", "cdpClick", "cdpDrag", "cdpType", "cdpKeys",
+    "chrome", "cdpScreencastFrame"
   ], { chrome, ...globals });
   return { ...session, calls, gestures, typed, releaseDetach: () => releases.forEach((release) => release()) };
 }
@@ -279,6 +281,29 @@ test("closing keeps the debugger on a page that answers and takes it off a froze
     assert.equal((await closeTab({ tabId: 8 })).closed, true);
     assert.deepEqual(state.calls, expected);
   }
+});
+
+test("only stable screenshots with an idle network can use the first frame", async () => {
+  const { chrome, ensureCdp, cdpScreencastFrame } = loadCdp();
+  const session = await ensureCdp(7);
+  chrome.debugger.sendCommand = async (target, method) => {
+    if (method !== "Page.startScreencast") return;
+    const deliver = session.onFrame;
+    deliver({ data: "first" });
+    setImmediate(() => {
+      if (session.onFrame === deliver) deliver({ data: "updated" });
+    });
+  };
+  const capture = (stable) => cdpScreencastFrame(7, null, { stable });
+  session.lastNetworkActivity = 0;
+  assert.equal(await capture(true), "first");
+  assert.equal(await capture(false), "updated");
+  session.inFlight.set("pending", "page");
+  assert.equal(await capture(true), "updated");
+  session.inFlight.clear();
+  session.lastNetworkActivity = Date.now();
+  assert.equal(await capture(true), "updated");
+  assert.equal(session.onFrame, null);
 });
 
 test("without the debugger, each screenshot shows its own tab and gives the front back", async () => {
@@ -525,6 +550,60 @@ test("host lists cover a trailing dot, a mistyped scheme and IPv6", () => {
     assert.equal(background.urlMatchesHostList(url, value), true, url);
   }
   assert.equal(background.urlMatchesHostList("https://pagar.com.br/", value), false);
+});
+
+test("the popup counts only Ghostab tabs with a single tab query across groups", async () => {
+  const groups = [{ id: 1, title: "Ghostab" }, { id: 2, title: "Work" }, { id: 3, title: "Ghostab · shop" }];
+  const { chrome, buildPopupState } = loadBackground();
+  await settle();
+  let queries = 0;
+  chrome.tabs.query = async ({ groupId }) => {
+    queries++;
+    return [1, 2, 3, 3, -1].map((id) => ({ groupId: id })).filter((tab) => groupId === undefined || tab.groupId === groupId);
+  };
+  assert.equal((await buildPopupState()).tabsInGroup, 0);
+  assert.equal(queries, 0);
+  chrome.tabGroups.query = async () => groups;
+  assert.equal((await buildPopupState()).tabsInGroup, 3);
+  assert.equal(queries, 1);
+  groups.pop();
+  assert.equal((await buildPopupState()).tabsInGroup, 1);
+  assert.equal(queries, 2);
+});
+
+test("only visual changes refresh the cursor in open groups", async () => {
+  const { chrome, saveSetting } = loadBackground();
+  await settle();
+  let queries = 0;
+  chrome.tabGroups.query = async () => { queries++; return []; };
+  await saveSetting("shortcuts", "App | http://localhost:3000");
+  await saveSetting("protectedHosts", "app.dev");
+  await saveSetting("detachWhenIdle", false);
+  await saveSetting("showCursor", true);
+  assert.equal(queries, 0);
+  await saveSetting("showCursor", false);
+  await saveSetting("reset");
+  assert.equal(queries, 2);
+});
+
+test("session changes update only affected notices and distinct badge states", async () => {
+  const cdpSessions = new Map();
+  const { chrome, onCdpChange } = loadBackground({ globals: { cdpSessions } });
+  const badges = [];
+  const messages = [];
+  chrome.action = { setBadgeText: async ({ text }) => badges.push(text), setBadgeBackgroundColor: answer };
+  chrome.tabs.sendMessage = async (id, { action }) => messages.push([id, action]);
+  cdpSessions.set(1, {});
+  onCdpChange();
+  cdpSessions.set(2, {});
+  onCdpChange();
+  onCdpChange();
+  cdpSessions.delete(1);
+  onCdpChange();
+  cdpSessions.delete(2);
+  onCdpChange();
+  assert.deepEqual(badges, ["CDP", ""]);
+  assert.deepEqual(messages, [[1, "cursor-working"], [2, "cursor-working"], [1, "cursor-idle"], [2, "cursor-idle"]]);
 });
 
 test("history hides typed text, credentials in the address and typed keys", () => {

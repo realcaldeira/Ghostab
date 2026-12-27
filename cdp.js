@@ -520,6 +520,7 @@ async function cdpUpload(tabId, selector, files, ref, checkSite) {
 }
 
 function base64ToBytes(base64) {
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(base64);
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
@@ -529,6 +530,7 @@ function base64ToBytes(base64) {
 }
 
 function bytesToBase64(bytes) {
+  if (bytes.toBase64) return bytes.toBase64();
   const chunkSize = 0x8000;
   let binary = "";
   for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -562,9 +564,11 @@ async function cdpScreencastFrame(tabId, screencastParams, settle) {
     const firstFrame = nextFrame(firstFrameTimeoutMs);
     await sendCdp(tabId, "Page.startScreencast", screencastParams || { format: "png", everyNthFrame: 1 });
     if (!(await firstFrame)) return "";
-    const deadline = Date.now() + settleMs;
-    while (Date.now() < deadline && await nextFrame(quietMs)) {
-      continue;
+    if (!settle?.stable || session.inFlight.size || Date.now() - session.lastNetworkActivity < quietMs) {
+      const deadline = Date.now() + settleMs;
+      while (Date.now() < deadline && await nextFrame(quietMs)) {
+        continue;
+      }
     }
     return latest && latest.data ? latest.data : "";
   } finally {
@@ -580,9 +584,9 @@ async function wholePageClip(tabId) {
   return { x: x * zoom, y: y * zoom, width: width * zoom, height: height * zoom, scale: 1 };
 }
 
-async function captureNativeImage(tabId, fullPage) {
+async function captureNativeImage(tabId, fullPage, stable) {
   if (!fullPage) {
-    const frame = await cdpScreencastFrame(tabId).catch(() => "");
+    const frame = await cdpScreencastFrame(tabId, null, { stable }).catch(() => "");
     if (frame) return { imageBase64: frame, format: "png" };
   }
   const capture = async () => {
@@ -596,10 +600,10 @@ async function captureNativeImage(tabId, fullPage) {
   return { imageBase64: res && res.data ? res.data : "", format: "png" };
 }
 
-async function cdpScreenshot(tabId, fullPage, options) {
+async function cdpScreenshot(tabId, fullPage, options, stable = false) {
   await ensureCdp(tabId);
   const config = options || {};
-  const original = await captureNativeImage(tabId, Boolean(fullPage));
+  const original = await captureNativeImage(tabId, Boolean(fullPage), stable);
   if (!original.imageBase64 || config.nativeResolution) return original;
   const dprResult = await sendCdp(tabId, "Runtime.evaluate", {
     expression: "window.devicePixelRatio",
