@@ -229,6 +229,33 @@ A ponte pode compactar o PNG antes de salvá-lo. Em 405 capturas, o volume total
 
 **Quando se aplica.** Em páginas estáveis, o Ghostab reduz a espera pela renderização e a ponte recomprime os dados do PNG em blocos paralelos. Se a tentativa exceder 24 ms ou não reduzir o arquivo, a ponte grava o original. Lotes, páginas com canvas ou vídeo e imagens com mais de 24 MiB de dados descompactados ficam fora da recompressão.
 
+### Gravação de GIFs
+
+Em um painel que atualiza só o número do pedido, o GIF passou de **945,9 kB para 122,8 kB**. Depois do primeiro quadro, o Ghostab grava apenas o retângulo que contém as mudanças. Quando a tela inteira muda, a economia de espaço é menor.
+
+| Cenário | Fluxo antes → depois | Tempo economizado | GIF antes → depois | Espaço economizado |
+|---|---:|---:|---:|---:|
+| Mudança localizada | 3,88 → **2,51 s** | 35,3% | 945,9 → **122,8 kB** | 87,0% |
+| Tela estática | 3,89 → **2,47 s** | 36,6% | 944,4 → **118,9 kB** | 87,4% |
+| Lista inteira atualizada | 3,91 → **2,57 s** | 34,3% | 975,3 → **839,0 kB** | 14,0% |
+
+**Qualidade.** Os 21 pares de GIFs mantiveram os oito quadros de 1.280 × 673 px. Comparamos os 168 pares de quadros após a decodificação no Chrome e todos os pixels coincidiram. A referência é o GIF da versão anterior, com a mesma paleta de até 256 cores.
+
+<details>
+<summary><b>Tempo para finalizar, duração da animação e método de comparação</b></summary>
+
+| Cenário | `record-stop` antes → depois | Só a codificação antes → depois |
+|---|---:|---:|
+| Mudança localizada | 454,7 → **126,0 ms** | 268,8 → **99,6 ms** |
+| Tela estática | 455,5 → **55,8 ms** | 269,6 → **30,8 ms** |
+| Lista inteira atualizada | 454,8 → **147,1 ms** | 268,8 → **122,1 ms** |
+
+**Medição.** Usamos dois perfis isolados do Chrome com páginas locais em segundo plano e o ponteiro da extensão desativado. Depois de um aquecimento, alternamos a ordem das versões em sete rodadas por cenário. As tabelas mostram medianas. O fluxo inclui `record-start`, seis cliques e `record-stop` pela ponte, até o arquivo estar salvo. O tempo de finalização já inclui a codificação.
+
+**Reprodução.** O intervalo entre quadros acompanha o ritmo das ações. Como os cliques terminaram mais cedo, a duração mediana das animações passou de 6,24–6,28 s para 6,00 s. Ao fornecer os mesmos quadros e horários às duas versões, os intervalos e os pixels coincidiram. Repetimos essa verificação com 50 quadros em tamanho original e em meia escala.
+
+</details>
+
 ### Automações
 
 | Operação | Antes | Depois | Redução do tempo |
@@ -241,21 +268,21 @@ A ponte pode compactar o PNG antes de salvá-lo. Em 405 capturas, o volume total
 
 As medianas desta tabela vêm de um ensaio separado de 45 rodadas por operação, anterior à otimização das capturas. O tempo do lote já inclui a captura daquela etapa.
 
-**Validação atual.** Foram 76 testes unitários e 133 checagens de ponta a ponta. Veja [como executar os testes](#atualizar-e-testar).
+**Validação atual.** Foram 78 testes unitários e 134 checagens de ponta a ponta. Veja [como executar os testes](#atualizar-e-testar).
 
 <details>
-<summary><b>O que cada suíte valida</b>, 133 de 133 checagens</summary>
+<summary><b>O que cada suíte valida</b>, 134 de 134 checagens</summary>
 <br>
 
 | Suíte de `npm run test:e2e` | O que valida | Resultado |
 |---|---|---:|
 | Clique, arraste e rolagem | alvo certo entre parecidos, coberto, desabilitado, sob cabeçalho fixo, dentro de web component ou de painel com rolagem; arraste nativo do HTML5 | **45 / 45** |
 | Campos e teclado | `fill`, `type` e `key` em campo escondido, travado ou coberto, editor rico, data, etiquetas e código dividido em caixas; atalhos e repetição | **25 / 25** |
-| Leitura, seleção e captura | `text`, `find`, `ref_N`, `js`, `toasts`, `select` com lista virtual, `upload`, `screenshot`, `zoom`, página inteira e GIF | **22 / 22** |
+| Leitura, seleção e captura | `text`, `find`, `ref_N`, `js`, `toasts`, `select` com lista virtual, `upload`, `screenshot`, `zoom`, página inteira e reprodução de GIF | **23 / 23** |
 | Segurança e travas | site só de leitura diante de clique, tecla, texto, `js`, `upload`, arraste, login e `iframe`; senha e token mascarados; `tabId` inválido recusado | **16 / 16** |
 | Espera, navegação e diálogos | página seguinte, página que não termina de carregar, `wait-for-network`, `onDialog` e pergunta de saída | **14 / 14** |
 | Abas em paralelo, lote e cancelamento | aba ocupada não segura as outras, `reload` e `detach-all` respeitam o comando em andamento, comando cancelado não é executado | **11 / 11** |
-| **Total** | | **133 / 133** |
+| **Total** | | **134 / 134** |
 
 </details>
 
