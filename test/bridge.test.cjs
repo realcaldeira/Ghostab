@@ -4,6 +4,8 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const zlib = require("node:zlib");
+const { compactPng } = require("../png.cjs");
 const { server, extensionId, allowedImagePath, validateUploadFiles, commandTimeoutMs } = require("../bridge.cjs");
 
 const extensionOrigin = "chrome-extension://" + extensionId;
@@ -88,6 +90,57 @@ test("every command has a limit", () => {
   assert.equal(commandTimeoutMs({ action: "wait", timeoutMs: 1 }), 2000);
 });
 
+function pngChunk(type, bytes) {
+  const chunk = Buffer.alloc(bytes.length + 12);
+  chunk.writeUInt32BE(bytes.length, 0);
+  chunk.write(type, 4);
+  bytes.copy(chunk, 8);
+  let crc = 0xffffffff;
+  for (const byte of chunk.subarray(4, -4)) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+  }
+  chunk.writeUInt32BE((~crc) >>> 0, chunk.length - 4);
+  return chunk;
+}
+
+function samplePng() {
+  const header = Buffer.from("00000200000003200802000000", "hex");
+  const rows = Buffer.alloc(800 * (512 * 3 + 1));
+  for (let i = 0; i < 800; i++) rows[i * 1537 + 1] = i % 256;
+  const data = zlib.deflateSync(rows, { level: 1 });
+  const png = Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"), pngChunk("IHDR", header),
+    pngChunk("IDAT", data.subarray(0, 256)), pngChunk("IDAT", data.subarray(256)), pngChunk("IEND", Buffer.alloc(0))
+  ]);
+  return { png, rows };
+}
+
+test("compact PNGs preserve every scanline across multiple chunks and compression blocks", async () => {
+  const { png, rows } = samplePng();
+  const result = await compactPng(png, 2000);
+  assert.ok(result.length < png.length);
+  assert.deepEqual(result.subarray(0, 33), png.subarray(0, 33));
+  assert.deepEqual(result.subarray(-12), png.subarray(-12));
+  const data = result.subarray(41, -16);
+  assert.deepEqual(result.subarray(33, -12), pngChunk("IDAT", data));
+  assert.deepEqual(zlib.inflateSync(data), rows);
+});
+
+test("PNG compaction keeps the input on timeout, extra metadata, invalid data or excessive dimensions", async () => {
+  const { png } = samplePng();
+  const metadata = pngChunk("tEXt", Buffer.from("Title\0Screen"));
+  const tagged = Buffer.concat([png.subarray(0, 33), metadata, png.subarray(33)]);
+  const broken = Buffer.from(png);
+  broken[50] ^= 255;
+  const huge = Buffer.from(png);
+  huge.writeUInt32BE(100000, 20);
+  assert.equal(await compactPng(png, 0), png);
+  for (const input of [tagged, broken, huge, png.subarray(0, 512), Buffer.from("jpeg")]) {
+    assert.equal(await compactPng(input), input);
+  }
+});
+
 test("bridge", async (t) => {
   const listening = await new Promise((resolve) => {
     server.removeAllListeners("error");
@@ -165,6 +218,22 @@ test("bridge", async (t) => {
       assert.deepEqual([answer.status, answer.body.error, answer.body.step], [400, error, step]);
     }
     assert.equal(await queueSize(), 0);
+  });
+
+  await t.test("reports the final PNG size and keeps compression details out of the response", async () => {
+    const file = path.join(os.tmpdir(), "ghostab-compact-" + process.pid + ".png");
+    const { png } = samplePng();
+    const pending = command({ action: "screenshot", file });
+    const { body: item } = await poll();
+    try {
+      await reply({ id: item.id, response: { ok: true, format: "png", compactPng: true, imageBase64: png.toString("base64") } });
+      const result = (await pending).body;
+      const data = fs.readFileSync(file);
+      assert.ok(data.length <= png.length);
+      assert.deepEqual(result, { ok: true, format: "png", file: fs.realpathSync(file), bytes: data.length });
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
   });
 
   await t.test("writes the image of each step where it was asked and leaves it out of the reply", async () => {

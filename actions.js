@@ -1298,10 +1298,10 @@ async function scrollPage(message) {
   return { tabId: tab.id, ...(data || { error: "no-response" }) };
 }
 
-function waitForPaint(tabId, checkStability) {
+function waitForPaint(tabId, checkStability, directCapture) {
   return runInTab(
     tabId,
-    async (limitMs, checkStability) => {
+    async (limitMs, checkStability, directCapture) => {
       const within = async (promise, ms) => {
         let timer;
         const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms); });
@@ -1318,23 +1318,32 @@ function waitForPaint(tabId, checkStability) {
       const images = Array.from(document.images).filter(inView);
       const decoding = images.map((image) => image.decode().then(() => true, () => false));
       const decoded = await within(Promise.all(decoding), limitMs);
-      const painted = new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))));
+      const settled = () => document.readyState === "complete" && document.fonts.status === "loaded"
+        && !document.getAnimations().some((animation) => animation.pending || animation.playState === "running");
+      const canCompact = directCapture && decoded?.every(Boolean) && settled()
+        && !document.querySelector("video, canvas, iframe, object, embed, svg animate, svg animateTransform")
+        && Array.from(document.images).every((image) => image.complete && image.naturalWidth
+          && /\.(?:jpe?g|png|ico)(?:[?#]|$)|^data:image\/(?:jpeg|png);/i.test(image.currentSrc));
+      if (canCompact && !checkStability) return { stable: true, compact: true };
+      let changed = false;
+      const painted = new Promise((resolve) => requestAnimationFrame(() => {
+        if (canCompact && !changed && settled()) resolve(true);
+        else requestAnimationFrame(() => resolve(true));
+      }));
       if (!checkStability || !decoded || !decoded.every(Boolean)) {
         await painted;
         return false;
       }
-      let changed = false;
       const observer = new MutationObserver(() => { changed = true; });
       observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
       const ready = await within(painted, limitMs + 500);
       observer.disconnect();
-      return ready && !changed
-        && document.readyState === "complete" && document.fonts.status === "loaded"
-        && !document.getAnimations().some((animation) => animation.playState === "running")
+      const stable = ready && !changed && settled()
         && !images.some((image) => /\.gif(?:[?#]|$)|^data:image\/gif/i.test(image.currentSrc))
         && !Array.from(document.querySelectorAll("video, canvas, iframe, object, embed")).some(inView);
+      return { stable, compact: stable && canCompact };
     },
-    [paintSettleLimitMs, checkStability]
+    [paintSettleLimitMs, checkStability, directCapture]
   ).catch(() => false);
 }
 
@@ -1371,12 +1380,19 @@ async function screenshotTab(message) {
   try {
     if (message.delayMs) await sleep(Number(message.delayMs) || 0);
     const useCdp = usesCdp(message);
-    const stable = await Promise.race([waitForPaint(tab.id, useCdp && !message.fullPage), sleep(paintSettleLimitMs + 500)]);
+    const options = screenshotOptions(message);
+    const session = useCdp && message.file && !message.context?.inBatch && options.format === "png" && cdpSessions.get(tab.id);
+    const directCapture = Boolean(session && !session.inFlight.size && Date.now() - session.lastNetworkActivity >= frameQuietMs);
+    const paint = await Promise.race([
+      waitForPaint(tab.id, useCdp && !message.fullPage, directCapture),
+      sleep(paintSettleLimitMs + 500)
+    ]);
     if (useCdp) {
-      const shot = await cdpScreenshot(tab.id, Boolean(message.fullPage), screenshotOptions(message), stable);
+      const shot = await cdpScreenshot(tab.id, Boolean(message.fullPage), options, paint?.stable);
       base64 = shot.imageBase64 || "";
       if (!base64) return { error: "screenshot-no-response", tabId: tab.id };
       dimensions = { format: shot.format, width: shot.width, height: shot.height, resize: shot.resize };
+      if (directCapture && paint?.compact) dimensions.compactPng = true;
       usedCdp = true;
     } else {
       base64 = await captureInFront(tab);
