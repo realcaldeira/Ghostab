@@ -207,7 +207,27 @@ O comando `screenshot-full` usa a compressão rápida de PNG do Chrome. Em uma p
 
 **Qualidade.** Em 45 rodadas alternadas por cenário, os 270 pares de PNGs mantiveram as mesmas dimensões e os mesmos pixels. Os 45 pares de JPEGs foram idênticos byte a byte.
 
-**Espaço em disco.** O PNG pode ficar maior. Na página longa, passou de 739 kB para 2,77 MB. Em lotes, o Ghostab mantém a compressão padrão. Se o PNG rápido ultrapassar 24 MiB em Base64, o Ghostab repete a captura com a compressão padrão para deixar espaço para os demais dados da resposta.
+**Espaço em disco.** Na primeira otimização, o PNG da página longa passou de 739 kB para 2,77 MB. A [otimização seguinte](#tamanho-dos-pngs) reduziu o arquivo para 1,34 MB. Em lotes, o Ghostab mantém a compressão padrão. Se o PNG rápido ultrapassar 24 MiB em Base64, o Ghostab repete a captura com a compressão padrão para deixar espaço para os demais dados da resposta.
+
+### Tamanho dos PNGs
+
+A ponte pode compactar o PNG antes de salvá-lo. Em 405 capturas, o volume total caiu de **634,8 MB para 481,5 MB** (24,2% menos). Os 405 pares mantiveram as mesmas dimensões e os mesmos pixels. Em 360 deles o arquivo ficou menor. Os outros 45 permaneceram idênticos byte a byte.
+
+| Cenário | Antes | Depois | Economia | Tempo antes → depois |
+|---|---:|---:|---:|---:|
+| Área visível | 483,8 kB | **257,6 kB** | 46,7% | 42,2 → 39,2 ms |
+| Área visível após alteração | 483,8 kB | **257,6 kB** | 46,7% | 57,1 → 39,0 ms |
+| Recorte de 500 × 300 px | 79,7 kB | **48,0 kB** | 39,8% | 47,3 → 29,6 ms |
+| Página inteira de 1.621 px de altura | 1.062,5 kB | **573,6 kB** | 46,0% | 93,1 → 73,1 ms |
+| Mudança no topo e no rodapé | 1.058,9 kB | **571,9 kB** | 46,0% | 90,7 → 73,0 ms |
+| Página longa de 5.021 px de altura | 2.771,5 kB | **1.336,3 kB** | 51,8% | 131,0 → 121,1 ms |
+| Página inteira com zoom de 125% | 1.198,5 kB | **712,0 kB** | 40,6% | 133,7 → 114,3 ms |
+| Lista com 90 linhas de texto | 1.222,8 kB | **1.196,8 kB** | 2,1% | 103,0 → 93,1 ms |
+| Ruído sintético em canvas | 5.746,0 kB | 5.746,0 kB | 0% | 127,3 → 129,1 ms |
+
+**Como medimos.** Esta comparação usa como base a versão já otimizada para captura de página inteira. A tabela mostra as medianas de 45 rodadas por cenário em dois perfis isolados do Chrome. Alternamos a ordem das versões e medimos da chamada à ponte até a resposta após a gravação em disco. O ensaio de controle com JPEG produziu 45 pares idênticos byte a byte.
+
+**Quando se aplica.** Em páginas estáveis, o Ghostab reduz a espera pela renderização e a ponte recomprime os dados do PNG em blocos paralelos. Se a tentativa exceder 24 ms ou não reduzir o arquivo, a ponte grava o original. Lotes, páginas com canvas ou vídeo e imagens com mais de 24 MiB de dados descompactados ficam fora da recompressão.
 
 ### Automações
 
@@ -221,7 +241,7 @@ O comando `screenshot-full` usa a compressão rápida de PNG do Chrome. Em uma p
 
 As medianas desta tabela vêm de um ensaio separado de 45 rodadas por operação, anterior à otimização das capturas. O tempo do lote já inclui a captura daquela etapa.
 
-**Validação atual.** Foram 72 testes unitários e 133 checagens de ponta a ponta. Veja [como executar os testes](#atualizar-e-testar).
+**Validação atual.** Foram 76 testes unitários e 133 checagens de ponta a ponta. Veja [como executar os testes](#atualizar-e-testar).
 
 <details>
 <summary><b>O que cada suíte valida</b>, 133 de 133 checagens</summary>
@@ -506,6 +526,7 @@ npm run test:e2e
 | `popup.html`, `popup.css`, `popup.js` | Interface do popup da extensão |
 | `panel.html`, `panel.js` | Canal auxiliar da página da ponte |
 | `bridge.cjs` | Ponte HTTP local (`127.0.0.1:3939`) com validação de caminhos e fila |
+| `png.cjs` | Recompressão sem perdas dos PNGs antes da gravação em disco |
 | `cli.cjs` | Cliente de linha de comando multiplataforma |
 | `silent-debugger.cjs` | Gerenciador multiplataforma da flag `--silent-debugger-extension-api` |
 | `silent-debugger.ps1` | Helper PowerShell para atalhos do Chrome no Windows |

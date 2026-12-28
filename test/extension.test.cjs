@@ -306,6 +306,38 @@ test("only stable screenshots with an idle network can use the first frame", asy
   assert.equal(session.onFrame, null);
 });
 
+test("only settled PNGs use the shorter paint path before compaction", async () => {
+  let frames = 0;
+  const document = {
+    images: [], readyState: "complete", fonts: { status: "loaded" },
+    getAnimations: () => [], querySelector: () => null, querySelectorAll: () => []
+  };
+  const executeScript = async ({ func, args }) => [{ result: await func(...args) }];
+  const { waitForPaint } = load(["actions.js"], ["waitForPaint"], {
+    document, chrome: { scripting: { executeScript } },
+    requestAnimationFrame: (run) => { frames++; setImmediate(run); },
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  const check = async (viewport, eligible, expectedFrames, compact) => {
+    frames = 0;
+    const result = await waitForPaint(1, viewport, eligible);
+    assert.equal(frames, expectedFrames);
+    assert.equal(Boolean(result?.compact), compact);
+  };
+  await check(false, true, 0, true);
+  await check(true, true, 1, true);
+  await check(true, false, 2, false);
+  await check(false, false, 2, false);
+  document.fonts.status = "loading";
+  await check(false, true, 2, false);
+  document.fonts.status = "loaded";
+  document.getAnimations = () => [{ playState: "running" }];
+  await check(true, true, 2, false);
+  document.getAnimations = () => [];
+  document.querySelector = () => ({ tagName: "CANVAS" });
+  await check(false, true, 2, false);
+});
+
 test("only standalone full page screenshots request fast compression", async () => {
   const { screenshotOptions, runBatch, replaceHandle } = load(["actions.js"], [
     "screenshotOptions", "runBatch",

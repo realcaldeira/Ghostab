@@ -289,13 +289,13 @@ function prepareCommandFiles(command) {
   return { imagePath };
 }
 
-function saveImageFromOutput(output, destination) {
+function saveImageFromOutput(output, destination, compacted) {
   if (!destination || !output || !output.imageBase64) return output;
   try {
     fs.mkdirSync(path.dirname(destination), { recursive: true });
-    const buffer = Buffer.from(output.imageBase64, "base64");
+    const buffer = compacted || Buffer.from(output.imageBase64, "base64");
     fs.writeFileSync(destination, buffer);
-    const { imageBase64, ...rest } = output;
+    const { imageBase64, compactPng, ...rest } = output;
     return { ...rest, file: destination, bytes: buffer.length };
   } catch (error) {
     return { error: "failed-to-write-image: " + error.message };
@@ -360,7 +360,7 @@ function handleExtensionReply(request, response) {
   }
   const cors = extensionCorsHeaders(request);
   lastExtensionContact = Date.now();
-  readBody(request, largeBodyLimit).then((text) => {
+  readBody(request, largeBodyLimit).then(async (text) => {
     let data;
     try {
       data = JSON.parse(text);
@@ -371,8 +371,14 @@ function handleExtensionReply(request, response) {
     const id = Number(data && data.id);
     const pending = pendingCommands.get(id);
     if (pending) {
+      let compacted;
+      if (pending.imagePath && data.response?.compactPng && typeof data.response.imageBase64 === "string") {
+        const { compactPng } = require("./png.cjs");
+        compacted = await compactPng(Buffer.from(data.response.imageBase64, "base64"));
+        if (!pendingCommands.has(id)) return sendJson(response, 200, { ok: true }, cors);
+      }
       forgetCommand(id);
-      let output = saveImageFromOutput(data.response, pending.imagePath);
+      let output = saveImageFromOutput(data.response, pending.imagePath, compacted);
       if (output && Array.isArray(output.results)) {
         output = {
           ...output,
