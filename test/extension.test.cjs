@@ -283,6 +283,41 @@ test("closing keeps the debugger on a page that answers and takes it off a froze
   }
 });
 
+test("GIF rectangles restore changed pixels and keep repeated frames on the timeline", () => {
+  const { changedRegion, frameDelaysCs } = load(["recorder.js"], ["changedRegion", "frameDelaysCs"]);
+  const first = new Uint8Array(20).fill(3);
+  const second = first.slice();
+  second[7] = 0;
+  second[19] = 255;
+  const frames = [first, second, second, second.slice(), first];
+  const canvas = new Uint8Array(first.length);
+  const rectangles = frames.map((indices, index) => {
+    const region = changedRegion(indices, frames[index - 1], 5, 4);
+    const { left, top, width, height } = region;
+    for (let y = 0; y < height; y++) {
+      canvas.set(region.indices.subarray(y * width, (y + 1) * width), (top + y) * 5 + left);
+    }
+    assert.deepEqual(canvas, indices);
+    return [left, top, width, height];
+  });
+  assert.deepEqual(rectangles, [[0, 0, 5, 4], [2, 1, 3, 3], [0, 0, 1, 1], [0, 0, 1, 1], [2, 1, 3, 3]]);
+  const times = [0, 50, 760, 1800, 5100].map((at) => ({ at }));
+  assert.deepEqual(plain(frameDelaysCs(times)), [50, 71, 104, 200, 250]);
+});
+
+test("duplicate GIF frames keep their palette weight without repeated decoding", async () => {
+  const { buildAdaptivePalette } = load(["recorder.js"], ["buildAdaptivePalette"]);
+  const reads = [];
+  const frames = [16, 80, 22, 22, 80, 22].map((data) => ({ data }));
+  const { palette, colorCount } = await buildAdaptivePalette(frames, async (data) => {
+    reads.push(data);
+    return new Uint8Array([data, 12, 15, 255]);
+  });
+  assert.deepEqual(reads, [16, 80, 22]);
+  assert.equal(colorCount, 2);
+  assert.deepEqual(Array.from(palette.subarray(0, 6)), [21, 12, 15, 80, 12, 15]);
+});
+
 test("only stable screenshots with an idle network can use the first frame", async () => {
   const { chrome, ensureCdp, cdpScreencastFrame } = loadCdp();
   const session = await ensureCdp(7);

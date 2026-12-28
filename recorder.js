@@ -7,6 +7,7 @@ const recordingMaxDelayCs = 200;
 const recordingLastDelayCs = 250;
 const paletteSize = 256;
 const histogramSampleStep = 3;
+const decodedFrameBudget = 32 * 1024 * 1024;
 const recordings = new Map();
 const recordedActions = new Set([
   "open", "navigate", "back", "forward", "click", "hover", "drag", "type", "fill", "form-input",
@@ -24,12 +25,13 @@ function isRecording(tabId) {
 async function captureRecordingFrame(tabId) {
   const recording = recordings.get(tabId);
   if (!recording || recording.frames.length >= recordingFrameLimit) return;
+  const paint = await Promise.race([waitForPaint(tabId, true, false), sleep(60)]);
   const frame = await cdpScreencastFrame(tabId, {
     format: "jpeg",
     quality: 75,
     maxWidth: recordingFrameWidth,
     everyNthFrame: 1
-  }, { settleMs: 700, quietMs: 150 }).catch(() => "");
+  }, { settleMs: 700, quietMs: 150, stable: paint?.stable }).catch(() => "");
   if (frame) recording.frames.push({ data: frame, at: Date.now() });
 }
 
@@ -72,26 +74,34 @@ function fineBin(r, g, b) {
   return ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
 }
 
-async function drawFrame(context2d, frame, width, height) {
-  const bitmap = await createImageBitmap(new Blob([base64ToBytes(frame.data)], { type: "image/jpeg" }));
-  context2d.fillStyle = "#ffffff";
-  context2d.fillRect(0, 0, width, height);
-  context2d.drawImage(bitmap, 0, 0, width, height);
-  bitmap.close();
+function decodeFrame(data) {
+  return createImageBitmap(new Blob([base64ToBytes(data)], { type: "image/jpeg" }));
+}
+
+function drawFrame(context2d, bitmap, width, height) {
+  try {
+    context2d.drawImage(bitmap, 0, 0, width, height);
+  } finally {
+    bitmap.close();
+  }
   return context2d.getImageData(0, 0, width, height).data;
 }
 
-async function buildAdaptivePalette(frames, context2d, width, height) {
+async function buildAdaptivePalette(frames, readFrame) {
   const counts = new Uint32Array(4096);
   const sums = new Float64Array(4096 * 3);
+  const frequencies = new Map();
   for (const frame of frames) {
-    const rgba = await drawFrame(context2d, frame, width, height);
+    frequencies.set(frame.data, (frequencies.get(frame.data) || 0) + 1);
+  }
+  for (const [data, weight] of frequencies) {
+    const rgba = await readFrame(data);
     for (let offset = 0; offset < rgba.length; offset += 4 * histogramSampleStep) {
       const bin = coarseBin(rgba[offset], rgba[offset + 1], rgba[offset + 2]);
-      counts[bin] += 1;
-      sums[bin * 3] += rgba[offset];
-      sums[bin * 3 + 1] += rgba[offset + 1];
-      sums[bin * 3 + 2] += rgba[offset + 2];
+      counts[bin] += weight;
+      sums[bin * 3] += rgba[offset] * weight;
+      sums[bin * 3 + 1] += rgba[offset + 1] * weight;
+      sums[bin * 3 + 2] += rgba[offset + 2] * weight;
     }
   }
   const usedBins = [];
@@ -131,20 +141,66 @@ function createNearestColorLookup(palette, colorCount) {
   };
 }
 
-function lzwEncode(indices, minCodeSize) {
+function changedRegion(indices, previous, width, height) {
+  const full = { left: 0, top: 0, width, height, indices };
+  if (!previous) return full;
+  let left = width;
+  let right = -1;
+  let top = height;
+  let bottom = -1;
+  if (indices !== previous) {
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      let start = 0;
+      while (start < width && indices[row + start] === previous[row + start]) start++;
+      if (start === width) continue;
+      let end = width - 1;
+      while (end > start && indices[row + end] === previous[row + end]) end--;
+      left = Math.min(left, start);
+      right = Math.max(right, end);
+      top = Math.min(top, y);
+      bottom = y;
+    }
+  }
+  if (right < 0) return { left: 0, top: 0, width: 1, height: 1, indices: indices.subarray(0, 1) };
+  const w = right - left + 1;
+  const h = bottom - top + 1;
+  if (w === width && h === height) return full;
+  const pixels = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const start = (top + y) * width + left;
+    pixels.set(indices.subarray(start, start + w), y * w);
+  }
+  return { left, top, width: w, height: h, indices: pixels };
+}
+
+function lzwEncode(indices, minCodeSize, codeTable, keys) {
   const clearCode = 1 << minCodeSize;
   const endCode = clearCode + 1;
-  const bytes = [];
+  const bytes = [0];
+  let block = 0;
   let bitBuffer = 0;
   let bitCount = 0;
   let codeSize = minCodeSize + 1;
   let nextCode = endCode + 1;
-  let codeTable = new Map();
+  const reset = () => {
+    for (let code = endCode + 1; code < nextCode; code++) codeTable[keys[code]] = 0;
+    nextCode = endCode + 1;
+    codeSize = minCodeSize + 1;
+  };
+  const write = (byte) => {
+    if (bytes.length - block === 256) {
+      bytes[block] = 255;
+      block = bytes.length;
+      bytes.push(0);
+    }
+    bytes.push(byte);
+  };
   const emit = (code) => {
     bitBuffer |= code << bitCount;
     bitCount += codeSize;
     while (bitCount >= 8) {
-      bytes.push(bitBuffer & 0xff);
+      write(bitBuffer & 0xff);
       bitBuffer >>>= 8;
       bitCount -= 8;
     }
@@ -154,38 +210,31 @@ function lzwEncode(indices, minCodeSize) {
   for (let i = 1; i < indices.length; i += 1) {
     const pixel = indices[i];
     const key = (prefix << 8) | pixel;
-    const known = codeTable.get(key);
-    if (known !== undefined) {
+    const known = codeTable[key];
+    if (known) {
       prefix = known;
       continue;
     }
     emit(prefix);
     if (nextCode === 4096) {
       emit(clearCode);
-      nextCode = endCode + 1;
-      codeSize = minCodeSize + 1;
-      codeTable = new Map();
+      reset();
     } else {
       if (nextCode >= (1 << codeSize)) codeSize += 1;
-      codeTable.set(key, nextCode);
+      keys[nextCode] = key;
+      codeTable[key] = nextCode;
       nextCode += 1;
     }
     prefix = pixel;
   }
   emit(prefix);
+  if (nextCode === (1 << codeSize) && codeSize < 12) codeSize++;
   emit(endCode);
-  if (bitCount > 0) bytes.push(bitBuffer & 0xff);
-  return bytes;
-}
-
-function toSubBlocks(bytes) {
-  const blocks = [];
-  for (let i = 0; i < bytes.length; i += 255) {
-    const chunk = bytes.slice(i, i + 255);
-    blocks.push(chunk.length, ...chunk);
-  }
-  blocks.push(0);
-  return blocks;
+  if (bitCount > 0) write(bitBuffer & 0xff);
+  bytes[block] = bytes.length - block - 1;
+  bytes.push(0);
+  reset();
+  return new Uint8Array(bytes);
 }
 
 function littleEndian16(value) {
@@ -202,13 +251,22 @@ function frameDelaysCs(frames) {
 }
 
 async function encodeGif(frames, scale) {
-  const firstBitmap = await createImageBitmap(new Blob([base64ToBytes(frames[0].data)], { type: "image/jpeg" }));
+  let firstBitmap = await decodeFrame(frames[0].data);
   const width = Math.max(1, Math.round(firstBitmap.width * scale));
   const height = Math.max(1, Math.round(firstBitmap.height * scale));
-  firstBitmap.close();
   const canvas = new OffscreenCanvas(width, height);
   const context2d = canvas.getContext("2d", { willReadFrequently: true });
-  const { palette, colorCount } = await buildAdaptivePalette(frames, context2d, width, height);
+  const decoded = new Map();
+  const cacheLimit = Math.floor(decodedFrameBudget / (width * height * 4));
+  const readFrame = async (data) => {
+    if (decoded.has(data)) return decoded.get(data);
+    const bitmap = firstBitmap || await decodeFrame(data);
+    firstBitmap = null;
+    const rgba = drawFrame(context2d, bitmap, width, height);
+    if (decoded.size < cacheLimit) decoded.set(data, rgba);
+    return rgba;
+  };
+  const { palette, colorCount } = await buildAdaptivePalette(frames, readFrame);
   const nearestColor = createNearestColorLookup(palette, colorCount);
   const delays = frameDelaysCs(frames);
   const parts = [
@@ -222,19 +280,29 @@ async function encodeGif(frames, scale) {
     0x03, 0x01, 0, 0, 0
   ];
   const chunks = [new Uint8Array(parts)];
+  const codeTable = new Uint16Array(4096 * 256);
+  const keys = new Uint32Array(4096);
+  let previous = null;
   for (let frameIndex = 0; frameIndex < frames.length; frameIndex += 1) {
-    const rgba = await drawFrame(context2d, frames[frameIndex], width, height);
-    const indices = new Uint8Array(width * height);
-    for (let pixel = 0, offset = 0; pixel < indices.length; pixel += 1, offset += 4) {
-      indices[pixel] = nearestColor(rgba[offset], rgba[offset + 1], rgba[offset + 2]);
+    const frame = frames[frameIndex];
+    let indices = previous;
+    if (!previous || frame.data !== frames[frameIndex - 1].data) {
+      const rgba = await readFrame(frame.data);
+      indices = new Uint8Array(width * height);
+      for (let pixel = 0, offset = 0; pixel < indices.length; pixel += 1, offset += 4) {
+        indices[pixel] = nearestColor(rgba[offset], rgba[offset + 1], rgba[offset + 2]);
+      }
     }
+    const region = changedRegion(indices, previous, width, height);
+    previous = indices;
     const frameHeader = [
       0x21, 0xf9, 0x04, 0x04, ...littleEndian16(delays[frameIndex]), 0, 0,
-      0x2c, 0, 0, 0, 0, ...littleEndian16(width), ...littleEndian16(height), 0,
+      0x2c, ...littleEndian16(region.left), ...littleEndian16(region.top),
+      ...littleEndian16(region.width), ...littleEndian16(region.height), 0,
       8
     ];
     chunks.push(new Uint8Array(frameHeader));
-    chunks.push(new Uint8Array(toSubBlocks(lzwEncode(indices, 8))));
+    chunks.push(lzwEncode(region.indices, 8, codeTable, keys));
   }
   chunks.push(new Uint8Array([0x3b]));
   const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);

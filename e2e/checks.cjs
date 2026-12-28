@@ -845,6 +845,41 @@ check("GIF gravado", "/", async ({ cli, tab, workDir }) => {
   return stopped.ok && fs.readFileSync(file).subarray(0, 6).toString() === "GIF89a" ? "" : show(stopped);
 });
 
+check("GIF playback preserves the background, local changes and the last pause", "/two", async ({ cli, js, tab, workDir, writeJson }) => {
+  const file = path.join(workDir, "changes.gif");
+  await js("document.body.style.cssText = 'margin:0;background:#00ff00'; document.body.innerHTML = '<div id=\"patch\" style=\"position:fixed;left:10%;top:30%;width:20%;height:40%;background:red\"></div>'");
+  await cli("record-start", tab);
+  for (const color of ["blue", "red"]) {
+    await js("document.getElementById('patch').style.background = '" + color + "'");
+    await cli("wait", "10", tab);
+  }
+  const stopped = await cli("record-stop", file, tab);
+  if (!stopped.ok || stopped.frames !== 4) return show(stopped);
+  const data = fs.readFileSync(file).toString("base64");
+  const code = `(async () => {
+    const raw = Uint8Array.from(atob("${data}"), (c) => c.charCodeAt(0));
+    const decoder = new ImageDecoder({ type: "image/gif", data: raw });
+    await decoder.tracks.ready;
+    const frames = [];
+    for (let i = 0; i < decoder.tracks.selectedTrack.frameCount; i++) {
+      const { image } = await decoder.decode({ frameIndex: i });
+      const w = image.displayWidth, h = image.displayHeight;
+      const ctx = new OffscreenCanvas(w, h).getContext("2d");
+      ctx.drawImage(image, 0, 0);
+      const pixel = (x) => ctx.getImageData(x * w, h / 2, 1, 1).data;
+      frames.push([pixel(0.2)[0] > 200, pixel(0.2)[2] > 200, pixel(0.8)[1] > 200, image.duration]);
+      image.close();
+    }
+    decoder.close();
+    return frames;
+  })()`;
+  const command = writeJson("decode-gif.json", { action: "js", tabId: tab, code });
+  const { value } = await cli("json", "@" + command);
+  return value?.length === 4 && value.every(([red, blue, green, duration], i) =>
+    red === (i !== 1) && blue === (i === 1) && green && (i === 3 ? duration === 2500000 : duration >= 500000)
+  ) ? "" : show(value || "could not decode GIF");
+});
+
 check("site protegido aceita URL na lista e bloqueia clique", "/", async ({ cli, js, tab, base }) => {
   await cli("settings", "protected-hosts", base + "/qualquer");
   const clicked = await cli("click", "Salvar", tab);
