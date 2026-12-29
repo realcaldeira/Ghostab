@@ -301,6 +301,11 @@ test("bridge", async (t) => {
     assert.ok((await pending).body.ok);
   });
 
+  await t.test("serves no page and keeps no result for one", async () => {
+    for (const route of ["/", "/?action=reload", "/latest"]) assert.equal((await call(route, { method: "GET" })).status, 404, route);
+    assert.equal((await call("/result", { headers: jsonType, body: "{}" })).status, 404);
+  });
+
   await t.test("a poll can ask for a short wait", async () => {
     const startedAt = Date.now();
     assert.deepEqual((await poll("?wait=50")).body, { noop: true });

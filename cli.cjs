@@ -56,8 +56,7 @@ const legacyCommandNames = {
 const legacyActionNames = {
   ...legacyCommandNames,
   listar: "groups",
-  mostrar: "show",
-  "fechar-ponte": "close-bridge"
+  mostrar: "show"
 };
 
 const legacyFieldNames = {
@@ -214,6 +213,7 @@ function parseFlags(args) {
   const positional = [];
   let groupName = normalizeGroupName(process.env.GHOSTAB_GROUP);
   let focus = false;
+  let anyTab = false;
   let tabId;
   for (let i = 0; i < args.length; i += 1) {
     const argument = args[i];
@@ -243,9 +243,13 @@ function parseFlags(args) {
       focus = true;
       continue;
     }
+    if (argument === "--any-tab") {
+      anyTab = true;
+      continue;
+    }
     positional.push(argument);
   }
-  return { positional, groupName, focus, tabId };
+  return { positional, groupName, focus, anyTab, tabId };
 }
 
 function isRef(value) {
@@ -330,7 +334,8 @@ function settingArguments([name, ...words]) {
   const key = settingKeys[name] || name;
   if (key === "reset") return { key };
   const isSwitch = switchKeys.has(key);
-  const hint = isSwitch ? "use on ou off" : "passe o novo valor, ou --clear para esvaziar";
+  const listHint = key === "protectedHosts" ? "passe os sites a acrescentar" : "passe o novo valor, ou --clear para esvaziar";
+  const hint = isSwitch ? "use on ou off" : listHint;
   if (!words.length) throw usageError("value-required", { field: name, hint });
   const value = words[0] === "--clear" ? "" : words.join(" ");
   if (!isSwitch) return { key, value };
@@ -448,7 +453,6 @@ const commandBuilders = {
   "record-start": (rest) => ({ action: "record-start", tabId: tabIdFrom(rest[0]) }),
   "record-stop": (rest) => ({ action: "record-stop", file: rest[0], tabId: tabIdFrom(rest[1]) }),
   reload: () => ({ action: "reload" }),
-  "close-bridge": () => ({ action: "close-bridge" }),
   json: (rest) => normalizeLegacyPayload(String(rest[0] || "").startsWith("@")
     ? readJsonFile(String(rest[0]).slice(1))
     : JSON.parse(rest.join(" ")))
@@ -481,7 +485,7 @@ function insertTabId(commandName, rest, tabId) {
 }
 
 function buildRequest(args) {
-  const { positional, groupName, focus, tabId } = parseFlags(args);
+  const { positional, groupName, focus, anyTab, tabId } = parseFlags(args);
   const [rawCommand, ...rest] = positional;
   const commandName = legacyCommandNames[rawCommand] || rawCommand;
   if (!commandName || commandName === "status") return { route: "/status", method: "GET" };
@@ -492,6 +496,7 @@ function buildRequest(args) {
   if (!commandsWithoutGroup.has(commandName)) {
     if (groupName && !body.groupName) body.groupName = groupName;
     if (focus && body.focus === undefined) body.focus = true;
+    if (anyTab) body.anyTab = true;
   }
   return { route: "/command", method: "POST", body };
 }

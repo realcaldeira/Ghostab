@@ -17,6 +17,12 @@ test("manifest.json public key matches bridge extensionId", () => {
   assert.equal(computedId, bridge.extensionId);
 });
 
+// Quem abrir a porta da ponte serve páginas nesse endereço: a extensão não pode aceitar ordens de página nenhuma.
+test("no web page can talk to the extension or embed its pages", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"));
+  assert.deepEqual([manifest.externally_connectable, manifest.web_accessible_resources], [undefined, undefined]);
+});
+
 test("parseExtraDirs respects platform delimiter rules", () => {
   assert.deepEqual(
     bridge.parseExtraDirs("C:\\prints;D:\\evidencias", "win32"),

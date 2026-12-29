@@ -6,7 +6,6 @@ const path = require("path");
 const extensionId = "lbjkclgakgljpfekelbhigghaocpbhae";
 const bridgeOrigin = "http://127.0.0.1:3939";
 const extensionOrigin = "chrome-extension://" + extensionId;
-const resultBodyLimit = 65536;
 const commandBodyLimit = 2 * 1024 * 1024;
 const largeBodyLimit = 25 * 1024 * 1024;
 const longPollMs = 20000;
@@ -37,81 +36,9 @@ const allowedUploadDirs = [
   ...allowedImageDirs,
   path.resolve(os.homedir(), "Downloads")
 ];
-const bridgePageActions = new Set(["ping", "reload"]);
 const extensionRoutes = new Set(["/poll", "/reply", "/pending"]);
 const secretFileName = /^\.env|\.(env|pem|key|pfx|p12|p8|ppk|jks|keystore|kdbx)$|^id_(rsa|dsa|ecdsa|ed25519)|(^|[\s._-])(creds?|credentials?|secrets?|tokens?|passwords?|senhas?)([\s._-]|$)/i;
 
-const bridgePageHtml = `<!DOCTYPE html>
-<html lang="pt-BR">
-<head><meta charset="utf-8"><title>bridge</title></head>
-<body>
-<pre id="result">waiting</pre>
-<iframe id="panel" hidden></iframe>
-<script>
-const params = new URLSearchParams(location.search);
-const request = {
-  action: params.get("action") || "ping",
-  url: params.get("url") || "",
-  groupName: params.get("group") || "Ghostab",
-  tabId: Number(params.get("tab") || ""),
-  windowId: Number(params.get("window") || "")
-};
-const extensionId = ${JSON.stringify(extensionId)};
-const panelOrigin = "chrome-extension://" + extensionId;
-const panel = document.getElementById("panel");
-let settled = false;
-let panelLoaded = false;
-function closeBridgePage() {
-  try {
-    panel.contentWindow.postMessage({ action: "close-bridge" }, panelOrigin);
-  } catch (error) {}
-}
-function publish(value) {
-  if (settled) return;
-  settled = true;
-  clearTimeout(fallbackTimer);
-  clearTimeout(deadlineTimer);
-  document.getElementById("result").textContent = JSON.stringify(value);
-  fetch("/result", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(value)
-  }).then((response) => {
-    if (response.ok && panelLoaded) closeBridgePage();
-  }).catch(() => {});
-}
-function sendThroughBackground() {
-  if (settled || panelLoaded) return;
-  if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage) {
-    publish({ error: "extension-missing" });
-    return;
-  }
-  chrome.runtime.sendMessage(extensionId, request, (reply) => {
-    const failure = chrome.runtime.lastError;
-    if (failure) {
-      publish({ error: failure.message });
-      return;
-    }
-    publish(reply || { error: "no-response" });
-  });
-}
-window.addEventListener("message", (event) => {
-  if (event.origin !== panelOrigin) return;
-  publish(event.data || { error: "no-response" });
-});
-panel.addEventListener("load", () => {
-  panelLoaded = true;
-  clearTimeout(fallbackTimer);
-  panel.contentWindow.postMessage(request, panelOrigin);
-});
-panel.src = panelOrigin + "/panel.html";
-const fallbackTimer = setTimeout(sendThroughBackground, 1500);
-const deadlineTimer = setTimeout(() => publish({ error: "timed-out" }), 15000);
-</script>
-</body>
-</html>`;
-
-let latest = { sequence: 0, body: null };
 // Começa pelo relógio para não repetir ids: depois de reiniciar, uma resposta atrasada cairia em outro comando.
 let nextCommandId = Date.now();
 let lastExtensionContact = 0;
@@ -312,26 +239,6 @@ function saveImageFromOutput(output, destination, compacted) {
   } catch (error) {
     return { error: "failed-to-write-image: " + error.message };
   }
-}
-
-function storeResult(request, response) {
-  const origin = request.headers.origin || "";
-  const type = request.headers["content-type"] || "";
-  if (origin !== bridgeOrigin || !type.startsWith("application/json")) {
-    refuse(response, 403);
-    return;
-  }
-  readBody(request, resultBodyLimit).then((text) => {
-    let body;
-    try {
-      body = JSON.parse(text);
-    } catch (error) {
-      refuse(response, 400);
-      return;
-    }
-    latest = { sequence: latest.sequence + 1, body };
-    sendJson(response, 200, latest);
-  }).catch(() => refuse(response, 400));
 }
 
 function handlePoll(request, response) {
@@ -559,30 +466,7 @@ const server = http.createServer((request, response) => {
     handleShutdown(request, response);
     return;
   }
-  if (routePath === "/result") {
-    if (request.method !== "POST") {
-      refuse(response, 405);
-      return;
-    }
-    storeResult(request, response);
-    return;
-  }
-  if (routePath === "/latest") {
-    sendJson(response, 200, latest);
-    return;
-  }
-  if (routePath !== "/") {
-    refuse(response, 404);
-    return;
-  }
-  const fetchSite = request.headers["sec-fetch-site"] || "none";
-  const pageAction = new URL(request.url || "/", bridgeOrigin).searchParams.get("action") || "ping";
-  if (fetchSite !== "none" || !bridgePageActions.has(pageAction)) {
-    refuse(response, 403, "page-action:" + pageAction);
-    return;
-  }
-  response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-  response.end(bridgePageHtml);
+  refuse(response, 404);
 });
 
 server.on("error", (error) => {

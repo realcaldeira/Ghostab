@@ -26,6 +26,8 @@ node cli.cjs open "http://localhost:3000" --group "checkout"
 
 O comando devolve o `tabId`, que pode ser passado nos comandos seguintes na posição indicada ou com `--tab <tabId>` em qualquer lugar da linha (nesse caso, sem repeti-lo na posição).
 
+Os comandos só agem em abas do Ghostab: as que ele abriu e as que estão num grupo dele. Uma aba sua é recusada com `tab-outside-group`. Para agir nela mesmo assim, acrescente `--any-tab` ou, no JSON, `"anyTab": true`; num `batch`, vale para todos os passos. O `close` nunca fecha uma aba de fora.
+
 Para encerrar a ponte, rode `node cli.cjs stop`. Depois de atualizar o projeto ou mudar `GHOSTAB_DIRS`, rode `node cli.cjs restart` (ponte) e `node cli.cjs reload` (extensão); o `start` avisa no campo `outdated` quando algum dos dois está em versão antiga. O `reload` espera os comandos em andamento terminarem, sem segurar as outras abas enquanto isso; se eles não terminarem a tempo, desiste e lista as abas em `busyTabs`. Ele precisa do **Modo do desenvolvedor** ligado em `chrome://extensions`; sem ele, o Chrome desativa a extensão. O `status` só consulta: com a ponte parada, responde `bridge-not-running` em vez de subi-la.
 
 ## 2. Fluxo típico de automação
@@ -93,12 +95,12 @@ Por padrão, o lote interrompe no primeiro erro informando qual passo falhou (`c
 | Depuração | `console <tabId> [padrão]` · `network "<filtro>" <tabId>` ou `network --tab <tabId>` · `response-body <requestId> <tabId>` · `js <código\|@arquivo.js> <tabId>` |
 | Lote e JSON | `batch <arquivo.json> <tabId>` · `json @arquivo.json` |
 | Sessão CDP | `attach <tabId>` · `detach <tabId>` · `detach-all` |
-| Preferências | `settings` · `settings cursor on\|off` · `settings labels on\|off` · `settings notice on\|off` · `settings idle-detach on\|off` · `settings color "#0077CC"` · `settings notice-text "<texto>"` · `settings protected-hosts "<lista>"` · `settings auto-login-hosts "<lista>"` · `settings shortcuts "Nome \| URL; Nome \| URL"` · `settings protected-hosts --clear` · `settings reset` |
+| Preferências | `settings` · `settings cursor on\|off` · `settings labels on\|off` · `settings notice on\|off` · `settings idle-detach on\|off` · `settings color "#0077CC"` · `settings notice-text "<texto>"` · `settings protected-hosts "<sites a acrescentar>"` · `settings auto-login-hosts "<lista>"` · `settings shortcuts "Nome \| URL; Nome \| URL"` · `settings auto-login-hosts --clear` · `settings reset` |
 | Faixa do debugger | `silent-debugger status\|on\|all\|off\|launch` |
 
 Aliases em português (`abrir`, `clicar`, `capturar`, `lote`, etc.) também são aceitos. As respostas são JSON, menos as de `help` e `silent-debugger`, que são texto, e a CLI retorna código de saída `1` em caso de erro. Caminhos de arquivo relativos valem a partir da pasta em que a CLI foi chamada.
 
-O `settings reset` restaura a aparência e mantém as listas de sites e os atalhos. Para esvaziar uma lista, use `--clear` ou `""`.
+O `settings reset` restaura a aparência e mantém as listas de sites e os atalhos. Para esvaziar uma lista, use `--clear` ou `""`. A exceção é a `protected-hosts`: o comando só acrescenta sites a ela, e tirar um é só pelo popup da extensão.
 
 ## 5. Códigos de erro
 
@@ -118,7 +120,8 @@ O `settings reset` restaura a aparência e mantém as listas de sites e os atalh
 | `invalid-region` | Região do `zoom` incompleta ou invertida | Use `x0,y0,x1,y1` com `x1 > x0` e `y1 > y0`. |
 | `invalid-tab-id`, `invalid-number`, `unknown-command` | Argumento inválido, recusado antes de agir em qualquer aba | Corrija o comando; `help` lista a sintaxe. |
 | `invalid-step` | Um passo do lote não tem uma `action` válida (`step` diz qual, e nada foi executado), ou é `batch` ou `reload`, que não valem dentro de um lote | Corrija o passo. |
-| `value-required` | `settings <preferência>` sem o novo valor; nada mudou | Passe o valor ou, para esvaziar uma lista, `--clear`. |
+| `value-required` | `settings <preferência>`, `fill` ou `form-input` sem o valor; nada mudou | Passe o valor. Para esvaziar, use `--clear` numa lista e `""` num campo. |
+| `popup-only` | Tentativa de esvaziar a lista `protected-hosts` por comando; nada mudou | Peça ao usuário para tirar o site no popup da extensão, em Preferências. |
 | `invalid-host`, `host-list-too-long` | Entrada da lista de sites que nunca casaria (`value` informa qual), ou lista com mais de 2000 caracteres; a lista anterior continua valendo | Use `exemplo.com` ou `*.exemplo.com`, que cobre todos os subdomínios. |
 | `body-too-large` | Comando com mais de 2 MB | Divida o lote ou o script. |
 | `reply-too-large-or-refused` | A resposta passou do limite da ponte (25 MB) | Capture em `.jpg`, com `scale` menor ou sem página inteira. |
@@ -126,6 +129,7 @@ O `settings reset` restaura a aparência e mantém as listas de sites e os atalh
 | `page-navigated`, `page-navigating` | A página mudou durante o comando; o que faltava dele (clique, teclas ou texto) não foi feito na página nova | Confira a página nova com `screenshot` ou `tree` antes de repetir. |
 | `host-protected` | O domínio da página, ou do `iframe` em que a ação cairia, está na lista `protectedHosts` (somente leitura) | Cliques e digitação são bloqueados nesse host por configuração. |
 | `no-tab` | O `tabId` informado não existe ou foi fechado | Liste com `tabs` ou abra uma nova aba com `open`. |
+| `tab-outside-group` | A aba não foi aberta pelo Ghostab nem está num grupo dele; nada foi feito | Abra a página com `open`. Só use `--any-tab` se o usuário pediu para agir naquela aba. |
 | `tab-not-created-by-bridge`, `last-tab-in-window` | O `close` só fecha abas abertas pelo Ghostab, e não a última da janela | Deixe a aba aberta ou use `detach`. |
 | `tab-not-closed` | A página segurou o fechamento, por exemplo com uma pergunta de saída, num `close` sem o depurador | Repita sem `"cdp": false` ou responda à pergunta no Chrome. |
 | `login-not-completed` | O login automático não concluiu a autenticação | Autentique manualmente na aba aberta. |

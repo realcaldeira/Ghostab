@@ -132,7 +132,7 @@ async function applyDialogPolicy(message) {
 }
 
 // Ações que não agem sobre uma aba que já existe; os passos do batch passam um a um por handle.
-const tablessActions = new Set(["ping", "groups", "tabs", "show", "close-bridge", "detach-all", "settings", "reload", "batch"]);
+const tablessActions = new Set(["ping", "groups", "tabs", "show", "detach-all", "settings", "reload", "batch"]);
 
 // open e close só usam a aba indicada: sem tabId, open cria a sua e close recusa.
 async function targetTab(message) {
@@ -190,10 +190,18 @@ async function waitForDocument(tab) {
   return Boolean(hasArrived);
 }
 
+// O Ghostab trabalha nas abas dele; as outras são do usuário, e só um comando que diga anyTab age nelas.
+async function requireOwnTab({ anyTab }, tab) {
+  if (anyTab === true || await isOwnTab(tab)) return;
+  throw actionError("tab-outside-group", { tabId: tab.id, hint: "use uma aba do Ghostab, aberta com open; para agir nesta mesmo assim, --any-tab ou \"anyTab\": true" });
+}
+
 async function checkAndRun(message) {
   requireValidTabId(message);
   const target = await targetTab(message);
   if (!target) return handleAction(message);
+  // O close tem a sua própria recusa, que nem o anyTab libera.
+  if (message.action !== "close") await requireOwnTab(message, target);
   // Fixa a aba: o grupo pode trocar de aba ativa entre as checagens e a ação.
   message.tabId = target.id;
   // O onDialog do comando anterior acaba aqui, mesmo que este seja recusado logo abaixo.
@@ -253,10 +261,6 @@ async function handleAction(message) {
   }
   if (action === "front") {
     return bringToFront(message);
-  }
-  if (action === "close-bridge") {
-    await closeBridgeTabs();
-    return { closed: true };
   }
   if (action === "open") {
     const url = String(message.url || "");
@@ -376,8 +380,8 @@ async function handleAction(message) {
     return navigateHistory(message, action);
   }
   if (action === "settings") {
-    if (typeof saveSetting !== "function") return { error: "settings-unavailable" };
-    if (message.key) return saveSetting(String(message.key), message.value);
+    if (typeof saveSettingFromCommand !== "function") return { error: "settings-unavailable" };
+    if (message.key) return saveSettingFromCommand(String(message.key), message.value);
     return { ok: true, settings: await loadSettings() };
   }
   if (action === "record-start" || action === "record-stop") {
@@ -739,7 +743,8 @@ async function recoverLoginIfNeeded(message, tabId, targetUrl) {
   return { ok: true, reloggedIn: true, attempts: loginResult.attempts };
 }
 
-async function canCloseTab(tab) {
+// Aberta pelo Ghostab ou dentro de um grupo dele.
+async function isOwnTab(tab) {
   if (createdTabs.has(tab.id)) return true;
   if (!Number.isInteger(tab.groupId) || tab.groupId < 0) return false;
   try {
@@ -780,7 +785,7 @@ async function closeTab(message) {
     createdTabs.delete(tabId);
     return { closed: false, reason: "already-closed" };
   }
-  if (!(await canCloseTab(tab))) return { error: "tab-not-created-by-bridge" };
+  if (!(await isOwnTab(tab))) return { error: "tab-not-created-by-bridge" };
   const refusal = await removeTab(tab, usesCdp(message));
   if (refusal) return { error: refusal, tabId };
   createdTabs.delete(tabId);
@@ -1225,9 +1230,15 @@ async function focusField(message, field, guard, mayPick) {
   return reachField(message, callUntilSettled(message, "focusTarget", { mayPick }, focusLimitMs));
 }
 
+// Sem valor, recusa: preencher com vazio apagaria o campo sem ninguém ter pedido.
+function valueRequired(tabId) {
+  return { error: "value-required", tabId, hint: "passe o valor, ou \"\" para esvaziar o campo" };
+}
+
 async function fillField(message) {
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
+  if (message.value === undefined) return valueRequired(tab.id);
   await focusIfRequested(tab, message.focus);
   const guard = await startActing(message, tab.id);
   const { typable, ...field } = await locateField(message);
@@ -1581,7 +1592,7 @@ async function runBatch(message) {
     if (!stepAction || stepAction === "batch" || stepAction === "reload") {
       output = { error: "invalid-step" };
     } else {
-      const command = { groupName: message.groupName, ...step };
+      const command = { groupName: message.groupName, anyTab: message.anyTab, ...step };
       command.tabId ??= batchTabId;
       if (command.onDialog === undefined && message.onDialog !== undefined) {
         command.onDialog = message.onDialog;
@@ -1643,6 +1654,7 @@ async function setFieldValue(message) {
   const tab = await resolveTab(message.tabId, message.groupName);
   if (!tab) return { error: "no-tab" };
   if (!message.ref) return { error: "ref-required" };
+  if (message.value === undefined) return valueRequired(tab.id);
   const pointed = await locateAndAnimate(message, { ref: message.ref }, true, "Preenchendo");
   if (pointed && pointed.error === "ref-not-found") return { tabId: tab.id, ...pointed };
   const data = await callPage(tab.id, "setValue", String(message.ref), message.value ?? "");
@@ -1689,8 +1701,4 @@ async function showDefaultGroup() {
   await chrome.tabs.update(lastItem.id, { active: true });
   await chrome.windows.update(group.windowId, { focused: true });
   return { windowId: group.windowId, tabId: lastItem.id, groupId: group.id, title: group.title };
-}
-
-async function closeBridgeTabs() {
-  for (const tab of await chrome.tabs.query({ url: "http://127.0.0.1:3939/*" })) await removeTab(tab, false);
 }

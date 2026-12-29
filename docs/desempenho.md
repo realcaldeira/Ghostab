@@ -203,20 +203,20 @@ As medianas desta tabela vêm de um ensaio separado de 45 rodadas por operação
 
 </details>
 
-**Cobertura.** A suíte inclui 84 testes unitários e 134 checagens de ponta a ponta. Veja [como executar os testes](guia.md#atualizar-e-testar).
+**Cobertura.** A suíte inclui 94 testes unitários e 138 checagens de ponta a ponta. Veja [como executar os testes](guia.md#atualizar-e-testar).
 
 <details>
-<summary><b>O que cada suíte valida</b>, 134 de 134 checagens</summary>
+<summary><b>O que cada suíte valida</b>, 138 de 138 checagens</summary>
 <br>
 
 | Suíte de `npm run test:e2e` | O que valida | Resultado |
 |---|---|---:|
 | Clique, arraste e rolagem | alvo certo entre parecidos, coberto, desabilitado, sob cabeçalho fixo, dentro de web component ou de painel com rolagem; arraste nativo do HTML5 | **45 / 45** |
-| Campos e teclado | `fill`, `type` e `key` em campo escondido, travado ou coberto, editor rico, data, etiquetas e código dividido em caixas; atalhos e repetição | **25 / 25** |
+| Campos e teclado | `fill`, `type` e `key` em campo escondido, travado ou coberto, editor rico, data, etiquetas e código dividido em caixas; atalhos e repetição; `fill` sem valor recusado | **26 / 26** |
 | Leitura, seleção e captura | `text`, `find`, `ref_N`, `js`, `toasts`, `select` com lista virtual, `upload`, `screenshot`, `zoom`, página inteira e reprodução de GIF | **23 / 23** |
-| Segurança e travas | site só de leitura diante de clique, tecla, texto, `js`, `upload`, arraste, login e `iframe`; senha e token mascarados; `tabId` inválido recusado | **16 / 16** |
-| Espera, navegação e diálogos | página seguinte, página que não termina de carregar, `wait-for-network`, `onDialog` e pergunta de saída | **14 / 14** |
+| Segurança e travas | site só de leitura diante de clique, tecla, texto, `js`, `upload`, arraste, login e `iframe`; senha e token mascarados; `tabId` inválido e aba de fora do grupo recusados | **18 / 18** |
+| Espera, navegação e diálogos | página seguinte, página que não termina de carregar, `front`, `wait-for-network`, `onDialog` e pergunta de saída | **15 / 15** |
 | Abas em paralelo, lote e cancelamento | aba ocupada não segura as outras, `reload` e `detach-all` respeitam o comando em andamento, comando cancelado não é executado | **11 / 11** |
-| **Total** | | **134 / 134** |
+| **Total** | | **138 / 138** |
 
 </details>

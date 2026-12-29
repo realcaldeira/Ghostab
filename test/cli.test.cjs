@@ -116,7 +116,7 @@ test("a session never replays a lost command and reconnects for the next one", a
 });
 
 test("--tab reaches every command that acts on a tab", () => {
-  const withoutTab = new Set(["ping", "tabs", "groups", "detach-all", "settings", "silent-debugger", "reload", "close-bridge"]);
+  const withoutTab = new Set(["ping", "tabs", "groups", "detach-all", "settings", "silent-debugger", "reload"]);
   const steps = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ghostab-cli-")), "steps.json");
   fs.writeFileSync(steps, "[]");
   const firstArgument = { batch: steps, json: '{"action":"tree"}' };
@@ -267,6 +267,11 @@ test("settings asks for a value instead of erasing what is saved", () => {
   assert.equal(build("settings", "protected-hosts", "a.com,", "b.com").value, "a.com, b.com");
   assert.deepEqual([build("settings", "cursor", "sim").value, build("settings", "labels", "OFF").value], [true, false]);
   assert.deepEqual(build("settings", "reset"), { action: "settings", key: "reset" });
+});
+
+test("--any-tab lets a command out of the group", () => {
+  assert.deepEqual(build("click", "Salvar", "--any-tab", "--tab", "42"), { ...build("click", "Salvar", "42"), anyTab: true });
+  assert.equal(build("click", "Salvar", "42").anyTab, undefined);
 });
 
 test("a relative path starts at the folder where the CLI was called", () => {
