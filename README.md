@@ -73,15 +73,24 @@ Para escolher o próximo comando a partir de cada resposta, use [`node cli.cjs s
 
 ## Desempenho e comparação
 
+<img src="docs/images/performance-summary.svg" width="100%" alt="Redução do tempo em seis cliques com sessão aberta (32,5%), seleção de opção (87%), 24 pings em paralelo (52,4%), captura visível (59%) e página inteira (37%). Redução do tamanho do PNG da página longa (51,8%) e do GIF com mudança localizada (87%).">
+
+As barras mostram a redução em cada ensaio local. [Veja os métodos e as verificações de qualidade](docs/desempenho.md).
+
+<details>
+<summary><b>Ver os valores em tabela</b></summary>
+
 | Cenário | Antes | Depois | Redução |
 |---|---:|---:|---:|
 | [6 cliques com a sessão aberta](docs/desempenho.md#sessão-e-comunicação-com-a-extensão) | 294,73 ms | **198,96 ms** | 32,5% |
+| [Selecionar uma opção](docs/desempenho.md#automações) | 537,1 ms | **72,2 ms** | 87% |
+| [24 pings em paralelo](docs/desempenho.md#sessão-e-comunicação-com-a-extensão) | 5,09 ms | **2,43 ms** | 52,4% |
 | [Captura da área visível](docs/desempenho.md#capturas-de-tela) | 101,9 ms | **41,7 ms** | 59% |
 | [Página inteira de 5.021 px](docs/desempenho.md#captura-de-página-inteira) | 213,6 ms | **134,5 ms** | 37,0% |
 | [PNG dessa página após recompressão](docs/desempenho.md#tamanho-dos-pngs) | 2.771,5 kB | **1.336,3 kB** | 51,8% |
 | [GIF com mudança localizada](docs/desempenho.md#gravação-de-gifs) | 945,9 kB | **122,8 kB** | 87,0% |
 
-Cada linha resume um ensaio local. Veja [todos os cenários, métodos e verificações de qualidade](docs/desempenho.md).
+</details>
 
 <details>
 <summary><b>Gráficos de automação, sessão e comunicação com a extensão</b></summary>
@@ -109,14 +118,14 @@ Cada linha resume um ensaio local. Veja [todos os cenários, métodos e verifica
 
 ### Rust vs Node.js
 
-Em um ensaio separado de seis cliques, o cliente experimental em Rust levou **197,21 ms** e o Node.js já aberto levou **193,04 ms**. A diferença foi pequena diante da variação entre rodadas. Mantivemos o Node.js com sessão persistente.
-
-<details>
-<summary><b>Ver a comparação com Rust e a projeção para GIFs</b></summary>
+Em um teste separado com a mesma ponte e extensão, o protótipo em Rust levou **197,21 ms** para executar seis cliques e o Node.js já aberto levou **193,04 ms**. A diferença de 4,17 ms foi pequena diante da variação entre rodadas. Mantivemos a [sessão persistente em Node.js](CLI.md#sessão-persistente).
 
 <img src="docs/images/rust-vs-node.svg" width="100%" alt="Seis cliques em 313,73 ms no Node.js por comando, 238,27 ms em lote, 197,21 ms no cliente Rust e 193,04 ms no Node.js já aberto. Por comando, Rust reduziu o tempo da ajuda em 90,4% e do ping em 84,3%.">
 
-Os dois clientes usaram a mesma ponte e a mesma extensão. A economia abaixo é uma **simulação** que supõe metade do tempo de codificação. [Consulte os dados e os limites da comparação](docs/desempenho.md#rust-vs-nodejs).
+[Consulte os dados e os limites da comparação](docs/desempenho.md#rust-vs-nodejs).
+
+<details>
+<summary><b>Simulação para GIFs com metade do tempo de codificação</b></summary>
 
 <img src="docs/images/gif-estimates.svg" width="100%" alt="Projeção sem codificador em Rust. A redução estimada no tempo total varia de 0,63% a 2,38%, e na finalização, de 27,03% a 40,96%.">
 
