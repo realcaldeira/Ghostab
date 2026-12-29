@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 534" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif" style="font-variant-numeric: tabular-nums">
+  <title id="title">Espaço economizado nos PNGs</title>
+  <desc id="desc">A página de 5.021 px teve a maior redução, de 51,8%. O tamanho do arquivo com ruído sintético permaneceu igual.</desc>
+  <rect x="0" y="0" width="640" height="534" rx="20" fill="#141e40"/>
+  <text x="26" y="42" font-size="27" font-weight="730" fill="#f7f9ff" text-anchor="start">Espaço economizado nos PNGs</text>
+  <text x="26" y="74" font-size="19" font-weight="470" fill="#c0cceb" text-anchor="start">Redução do tamanho • 405 capturas</text>
+  <path transform="translate(570 27)" d="M3 5H37V35H3ZM4 31L15 19L22 26L28 20L36 28M25 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" fill="none" stroke="#ffb191" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6"/>
+  <path d="M26 96H614" stroke="#384a70"/>
+  <text x="26" y="135" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Área visível</text>
+  <rect x="310" y="122" width="208" height="12" rx="6" fill="#2e4069"/><rect x="310" y="122" width="97.14" height="12" rx="6" fill="#69e1cb"/>
+  <text x="614" y="135" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">46,7%</text>
+  <text x="26" y="181" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Área visível alterada</text>
+  <rect x="310" y="168" width="208" height="12" rx="6" fill="#2e4069"/><rect x="310" y="168" width="97.14" height="12" rx="6" fill="#69e1cb"/>
+  <text x="614" y="181" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">46,7%</text>
+  <text x="26" y="227" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Recorte de 500 × 300 px</text>
+  <rect x="310" y="214" width="208" height="12" rx="6" fill="#2e4069"/><rect x="310" y="214" width="82.78" height="12" rx="6" fill="#69e1cb"/>
+  <text x="614" y="227" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">39,8%</text>
+  <text x="26" y="273" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Página de 1.621 px</text>
+  <rect x="310" y="260" width="208" height="12" rx="6" fill="#2e4069"/><rect x="310" y="260" width="95.68" height="12" rx="6" fill="#69e1cb"/>
+  <text x="614" y="273" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">46,0%</text>
+  <text x="26" y="319" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Topo e rodapé alterados</text>
+  <rect x="310" y="306" width="208" height="12" rx="6" fill="#2e4069"/><rect x="310" y="306" width="95.68" height="12" rx="6" fill="#69e1cb"/>
+  <text x="614" y="319" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">46,0%</text>
+  <text x="26" y="365" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Página de 5.021 px</text>
+  <rect x="310" y="352" width="208" height="12" rx="6" fill="#2e4069"/><rect x="310" y="352" width="107.74" height="12" rx="6" fill="#69e1cb"/>
+  <text x="614" y="365" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">51,8%</text>
+  <text x="26" y="411" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Zoom de 125%</text>
+  <rect x="310" y="398" width="208" height="12" rx="6" fill="#2e4069"/><rect x="310" y="398" width="84.45" height="12" rx="6" fill="#69e1cb"/>
+  <text x="614" y="411" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">40,6%</text>
+  <text x="26" y="457" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Lista com 90 linhas</text>
+  <rect x="310" y="444" width="208" height="12" rx="6" fill="#2e4069"/><rect x="310" y="444" width="4.37" height="12" rx="6" fill="#69e1cb"/>
+  <text x="614" y="457" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">2,1%</text>
+  <text x="26" y="503" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Ruído sintético</text>
+  <rect x="310" y="490" width="208" height="12" rx="6" fill="#2e4069"/>
+  <text x="614" y="503" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">0,0%</text>
+</svg>

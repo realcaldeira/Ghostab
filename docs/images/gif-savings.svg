@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 372" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif" style="font-variant-numeric: tabular-nums">
+  <title id="title">GIFs menores em menos tempo</title>
+  <desc id="desc">A tela estática economizou 36,6% em tempo e 87,4% em espaço. A atualização da lista toda economizou 34,3% em tempo e 14% em espaço.</desc>
+  <rect x="0" y="0" width="640" height="372" rx="20" fill="#141e40"/>
+  <text x="26" y="42" font-size="27" font-weight="730" fill="#f7f9ff" text-anchor="start">GIFs menores em menos tempo</text>
+  <text x="26" y="74" font-size="19" font-weight="470" fill="#c0cceb" text-anchor="start">Reduções medidas • 7 rodadas por cenário</text>
+  <path transform="translate(570 27)" d="M3 8H37V35H3ZM8 2H32M16 15L27 21.5L16 28Z" fill="none" stroke="#ffb191" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6"/>
+  <path d="M26 96H614" stroke="#384a70"/>
+  <text x="236" y="133" font-size="20" font-weight="680" fill="#ffb191" text-anchor="start">Tempo total</text>
+  <text x="437" y="133" font-size="20" font-weight="680" fill="#69e1cb" text-anchor="start">Tamanho do GIF</text>
+  <text x="26" y="188" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Mudança local</text>
+  <text x="236" y="184" font-size="23" font-weight="700" fill="#ffb191" text-anchor="start">35,3%</text>
+  <rect x="236" y="196" width="175" height="10" rx="5" fill="#2e4069"/><rect x="236" y="196" width="61.77" height="10" rx="5" fill="#ffb191"/>
+  <text x="437" y="184" font-size="23" font-weight="700" fill="#69e1cb" text-anchor="start">87,0%</text>
+  <rect x="437" y="196" width="175" height="10" rx="5" fill="#2e4069"/><rect x="437" y="196" width="152.25" height="10" rx="5" fill="#69e1cb"/>
+  <text x="26" y="258" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Tela estática</text>
+  <text x="236" y="254" font-size="23" font-weight="700" fill="#ffb191" text-anchor="start">36,6%</text>
+  <rect x="236" y="266" width="175" height="10" rx="5" fill="#2e4069"/><rect x="236" y="266" width="64.05" height="10" rx="5" fill="#ffb191"/>
+  <text x="437" y="254" font-size="23" font-weight="700" fill="#69e1cb" text-anchor="start">87,4%</text>
+  <rect x="437" y="266" width="175" height="10" rx="5" fill="#2e4069"/><rect x="437" y="266" width="152.95" height="10" rx="5" fill="#69e1cb"/>
+  <text x="26" y="328" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Lista inteira</text>
+  <text x="236" y="324" font-size="23" font-weight="700" fill="#ffb191" text-anchor="start">34,3%</text>
+  <rect x="236" y="336" width="175" height="10" rx="5" fill="#2e4069"/><rect x="236" y="336" width="60.02" height="10" rx="5" fill="#ffb191"/>
+  <text x="437" y="324" font-size="23" font-weight="700" fill="#69e1cb" text-anchor="start">14,0%</text>
+  <rect x="437" y="336" width="175" height="10" rx="5" fill="#2e4069"/><rect x="437" y="336" width="24.5" height="10" rx="5" fill="#69e1cb"/>
+</svg>
