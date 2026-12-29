@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 328" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif" style="font-variant-numeric: tabular-nums">
+  <title id="title">Seis cliques com Node.js</title>
+  <desc id="desc">De 294,73 ms com um processo por comando para 239,44 ms incluindo a abertura e o encerramento da sessão ou 198,96 ms com a sessão já aberta.</desc>
+  <rect x="0" y="0" width="640" height="328" rx="20" fill="#141e40"/>
+  <text x="26" y="42" font-size="27" font-weight="730" fill="#f7f9ff" text-anchor="start">Seis cliques com Node.js</text>
+  <text x="26" y="74" font-size="19" font-weight="470" fill="#c0cceb" text-anchor="start">Tempo mediano • 24 rodadas</text>
+  <path transform="translate(570 27)" d="M2 5H38V35H2ZM2 12H38M9 18L15 23L9 28M21 28H30" fill="none" stroke="#ffb191" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6"/>
+  <path d="M26 96H614" stroke="#384a70"/>
+  <text x="26" y="137" font-size="21" font-weight="580" fill="#f7f9ff" text-anchor="start">Um processo por comando</text>
+  <text x="614" y="137" font-size="23" font-weight="710" fill="#9faee6" text-anchor="end">294,73 ms</text>
+  <rect x="26" y="151" width="588" height="13" rx="6.5" fill="#2e4069"/><rect x="26" y="151" width="588" height="13" rx="6.5" fill="#9faee6"/>
+  <text x="26" y="206" font-size="21" font-weight="580" fill="#f7f9ff" text-anchor="start">Com abertura e encerramento</text>
+  <text x="614" y="206" font-size="23" font-weight="710" fill="#ffb191" text-anchor="end">239,44 ms</text>
+  <rect x="26" y="220" width="588" height="13" rx="6.5" fill="#2e4069"/><rect x="26" y="220" width="477.69" height="13" rx="6.5" fill="#ffb191"/>
+  <text x="26" y="275" font-size="21" font-weight="580" fill="#f7f9ff" text-anchor="start">Com a sessão já aberta</text>
+  <text x="614" y="275" font-size="23" font-weight="710" fill="#69e1cb" text-anchor="end">198,96 ms</text>
+  <rect x="26" y="289" width="588" height="13" rx="6.5" fill="#2e4069"/><rect x="26" y="289" width="396.93" height="13" rx="6.5" fill="#69e1cb"/>
+</svg>

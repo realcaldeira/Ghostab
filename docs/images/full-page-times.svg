@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 442" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif" style="font-variant-numeric: tabular-nums">
+  <title id="title">Página inteira</title>
+  <desc id="desc">O tempo de captura de página inteira caiu entre 23,8% e 42,1%. Na página longa, a economia foi de 37,0%.</desc>
+  <rect x="0" y="0" width="640" height="442" rx="20" fill="#141e40"/>
+  <text x="26" y="42" font-size="27" font-weight="730" fill="#f7f9ff" text-anchor="start">Página inteira</text>
+  <text x="26" y="74" font-size="19" font-weight="470" fill="#c0cceb" text-anchor="start">Redução do tempo • 45 rodadas por cenário</text>
+  <path transform="translate(570 27)" d="M9 2H31V38H9ZM14 10H26M14 16H23M14 22H26M14 28H23M3 3V37M0 6L3 3L6 6M0 34L3 37L6 34" fill="none" stroke="#ffb191" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6"/>
+  <path d="M26 96H614" stroke="#384a70"/>
+  <text x="26" y="135" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Página de 1.621 px</text>
+  <rect x="310" y="122" width="208" height="12" rx="6" fill="#2e4069"/><rect x="310" y="122" width="49.5" height="12" rx="6" fill="#69e1cb"/>
+  <text x="614" y="135" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">23,8%</text>
+  <text x="26" y="181" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Topo e rodapé alterados</text>
+  <rect x="310" y="168" width="208" height="12" rx="6" fill="#2e4069"/><rect x="310" y="168" width="58.24" height="12" rx="6" fill="#69e1cb"/>
+  <text x="614" y="181" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">28,0%</text>
+  <text x="26" y="227" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Página de 5.021 px</text>
+  <rect x="310" y="214" width="208" height="12" rx="6" fill="#2e4069"/><rect x="310" y="214" width="76.96" height="12" rx="6" fill="#69e1cb"/>
+  <text x="614" y="227" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">37,0%</text>
+  <text x="26" y="273" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Lista com 90 linhas</text>
+  <rect x="310" y="260" width="208" height="12" rx="6" fill="#2e4069"/><rect x="310" y="260" width="87.57" height="12" rx="6" fill="#69e1cb"/>
+  <text x="614" y="273" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">42,1%</text>
+  <text x="26" y="319" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Ruído sintético</text>
+  <rect x="310" y="306" width="208" height="12" rx="6" fill="#2e4069"/><rect x="310" y="306" width="82.99" height="12" rx="6" fill="#69e1cb"/>
+  <text x="614" y="319" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">39,9%</text>
+  <text x="26" y="365" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">Zoom de 125%</text>
+  <rect x="310" y="352" width="208" height="12" rx="6" fill="#2e4069"/><rect x="310" y="352" width="54.5" height="12" rx="6" fill="#69e1cb"/>
+  <text x="614" y="365" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">26,2%</text>
+  <text x="26" y="411" font-size="20" font-weight="550" fill="#f7f9ff" text-anchor="start">JPEG a 90%</text>
+  <rect x="310" y="398" width="208" height="12" rx="6" fill="#2e4069"/><rect x="310" y="398" width="56.37" height="12" rx="6" fill="#69e1cb"/>
+  <text x="614" y="411" font-size="21" font-weight="680" fill="#69e1cb" text-anchor="end">27,1%</text>
+</svg>

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 342" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif" style="font-variant-numeric: tabular-nums">
+  <title id="title">Comunicação com a extensão</title>
+  <desc id="desc">24 pings em sequência caíram de 6,68 para 4,73 ms. Em paralelo, de 5,09 para 2,43 ms.</desc>
+  <rect x="0" y="0" width="640" height="342" rx="20" fill="#141e40"/>
+  <text x="26" y="42" font-size="27" font-weight="730" fill="#f7f9ff" text-anchor="start">Comunicação com a extensão</text>
+  <text x="26" y="74" font-size="19" font-weight="470" fill="#c0cceb" text-anchor="start">Tempo para 24 pings • mediana de 80 rodadas</text>
+  <path transform="translate(570 27)" d="M13 11H36L29 4M36 11L29 18M27 29H4L11 22M4 29L11 36" fill="none" stroke="#ffb191" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6"/>
+  <path d="M26 96H614" stroke="#384a70"/>
+  <text x="26" y="134" font-size="20" font-weight="610" fill="#c0cceb" text-anchor="start">Envio</text>
+  <text x="328" y="134" font-size="20" font-weight="660" fill="#9faee6" text-anchor="end">Antes</text>
+  <text x="479" y="134" font-size="20" font-weight="660" fill="#ffb191" text-anchor="end">Depois</text>
+  <text x="614" y="134" font-size="20" font-weight="660" fill="#69e1cb" text-anchor="end">Redução</text>
+  <text x="26" y="180" font-size="21" font-weight="550" fill="#f7f9ff" text-anchor="start">Em sequência</text>
+  <text x="328" y="180" font-size="21" font-weight="650" fill="#9faee6" text-anchor="end">6,68 ms</text>
+  <text x="479" y="180" font-size="21" font-weight="650" fill="#ffb191" text-anchor="end">4,73 ms</text>
+  <text x="614" y="180" font-size="22" font-weight="700" fill="#69e1cb" text-anchor="end">29,2%</text>
+  <rect x="26" y="194" width="588" height="10" rx="5" fill="#2e4069"/><rect x="26" y="194" width="588" height="10" rx="5" fill="#9faee6"/>
+  <rect x="26" y="211" width="588" height="10" rx="5" fill="#2e4069"/><rect x="26" y="211" width="416.35" height="10" rx="5" fill="#ffb191"/>
+  <text x="26" y="274" font-size="21" font-weight="550" fill="#f7f9ff" text-anchor="start">Em paralelo</text>
+  <text x="328" y="274" font-size="21" font-weight="650" fill="#9faee6" text-anchor="end">5,09 ms</text>
+  <text x="479" y="274" font-size="21" font-weight="650" fill="#ffb191" text-anchor="end">2,43 ms</text>
+  <text x="614" y="274" font-size="22" font-weight="700" fill="#69e1cb" text-anchor="end">52,4%</text>
+  <rect x="26" y="288" width="588" height="10" rx="5" fill="#2e4069"/><rect x="26" y="288" width="448.04" height="10" rx="5" fill="#9faee6"/>
+  <rect x="26" y="305" width="588" height="10" rx="5" fill="#2e4069"/><rect x="26" y="305" width="213.9" height="10" rx="5" fill="#ffb191"/>
+</svg>
