@@ -16,12 +16,12 @@ Ajuste as opções no painel do Ghostab ou pelo terminal.
 | Soltar depuração ociosa (1 min) | `node cli.cjs settings idle-detach on` / `off` |
 | Cor do ponteiro e da borda | `node cli.cjs settings color "#0077CC"` |
 | Texto do aviso | `node cli.cjs settings notice-text "Ghostab testando"` |
-| Sites só de leitura | `node cli.cjs settings protected-hosts "*.empresa.com.br, app.exemplo.com"` |
+| Sites só de leitura (o comando acrescenta à lista) | `node cli.cjs settings protected-hosts "*.empresa.com.br, app.exemplo.com"` |
 | Login automático | `node cli.cjs settings auto-login-hosts "localhost, *.homologacao.exemplo.com"` |
 | Atalhos no popup | `node cli.cjs settings shortcuts "App local \| http://localhost:3000; Homologação \| https://hml.exemplo.com"` |
 | Restaurar padrão (mantém as listas de sites e os atalhos) | `node cli.cjs settings reset` |
 
-As listas começam vazias e aceitam `exemplo.com`, `*.exemplo.com` ou uma URL, da qual fica só o host. O login automático nunca atua em hosts protegidos. As preferências ficam salvas apenas no `chrome.storage.local` do seu navegador.
+As listas começam vazias e aceitam `exemplo.com`, `*.exemplo.com` ou uma URL, da qual fica só o host. Tirar um site da lista só de leitura é só pelo popup: quem usa a CLI pode acrescentar, mas não afrouxar a proteção. O login automático nunca atua em hosts protegidos. As preferências ficam salvas apenas no `chrome.storage.local` do seu navegador.
 
 > [!IMPORTANT]
 > Antes de usar em ambientes sensíveis, adicione produção em sites só de leitura.
@@ -85,6 +85,7 @@ Ao fechar a entrada do terminal ou chamar `close()`, a sessão termina os pedido
 > A ponte não exige senha. Qualquer processo local pode enviar comandos. Evite máquinas compartilhadas e encerre a ponte com `node cli.cjs stop` ao terminar.
 
 - A ponte (`bridge.cjs`) escuta somente em `127.0.0.1:3939`, exige header `Host` exato e valida `Origin` da extensão nas rotas dela (`/poll`, `/reply` e `/pending`).
+- Os comandos só agem nas abas do Ghostab. Para agir em outra aba, acrescente `--any-tab`.
 - Como a automação opera com a sua sessão autenticada do Chrome, use dados fictícios em ambientes de teste e cadastre produção em `protected-hosts`.
 - O comando `upload` recusa diretórios ocultos e arquivos com nomes de segredo (`.env`, `.pem`, `.key`, `id_rsa`, `credentials`, `token`, `senhas`, etc.).
 
@@ -145,6 +146,8 @@ npx @puppeteer/browsers install chrome --path ~/.cache/puppeteer
 | `bridge-unreachable` | Confira se o processo da CLI pode se conectar à porta 3939. |
 | `bridge-outdated` ao rodar `stop` ou `restart` | Encerre a ponte da versão 1.0.0 no terminal em que foi iniciada e rode `node cli.cjs start`. |
 | `host-protected` | O domínio da página, ou do `iframe` sob o clique, está na lista de sites só de leitura. Altere apenas se for ambiente de teste. |
+| `tab-outside-group` | A aba não é do Ghostab. Abra a página com `open` ou, para agir nela mesmo assim, use `--any-tab`. |
+| `popup-only` | Tirar um site da lista só de leitura é pelo popup da extensão, em **Preferências**. |
 | `image-path-not-allowed` | O destino do print não está na pasta temporária nem em `GHOSTAB_DIRS`. |
 | Faixa de depuração visível | Comportamento padrão do Chrome sem `silent-debugger`. A faixa some após um minuto de inatividade com a configuração padrão. |
 
@@ -165,7 +168,6 @@ npx @puppeteer/browsers install chrome --path ~/.cache/puppeteer
 | `page.js` | Funções injetadas na página: localizar o alvo, achar o ponto livre, conferir foco e gravar valores |
 | `recorder.js` | Captura de quadros e codificador GIF89a puro em JavaScript |
 | `popup.html`, `popup.css`, `popup.js` | Interface do popup da extensão |
-| `panel.html`, `panel.js` | Canal auxiliar da página da ponte |
 | `bridge.cjs` | Ponte HTTP local (`127.0.0.1:3939`) com validação de caminhos e fila |
 | `png.cjs` | Recompressão sem perdas dos PNGs antes da gravação em disco |
 | `cli.cjs` | Cliente de linha de comando e sessões persistentes para terminal e Node.js |

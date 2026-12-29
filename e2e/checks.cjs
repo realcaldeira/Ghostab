@@ -880,10 +880,10 @@ check("GIF playback preserves the background, local changes and the last pause",
   ) ? "" : show(value || "could not decode GIF");
 });
 
-check("site protegido aceita URL na lista e bloqueia clique", "/", async ({ cli, js, tab, base }) => {
+check("site protegido aceita URL na lista e bloqueia clique", "/", async ({ cli, js, tab, base, unprotect }) => {
   await cli("settings", "protected-hosts", base + "/qualquer");
   const clicked = await cli("click", "Salvar", tab);
-  await cli("settings", "protected-hosts", "");
+  await unprotect();
   const clicks = await js("window.clicks || 0");
   return clicked.error === "host-protected" && clicks === 0 ? "" : show([clicked, clicks]);
 });
@@ -895,13 +895,13 @@ for (const [name, step] of [
   ["clique", { action: "click", text: "Pagar agora" }],
   ["texto", { action: "type", text: "123" }]
 ]) {
-  check("site protegido não recebe " + name + " pedido logo depois do clique que leva a ele", "/exit", async ({ cli, json, tab, server, writeJson }) => {
+  check("site protegido não recebe " + name + " pedido logo depois do clique que leva a ele", "/exit", async ({ cli, json, tab, server, writeJson, unprotect }) => {
     if (name === "upload") step.file = writeJson("enviado.json", {});
     await cli("settings", "protected-hosts", "127.0.0.1");
     server.hits = 0;
     const batch = await json({ action: "batch", tabId: tab, steps: [{ action: "click", text: "Ir para o pagamento" }, step] });
     await sleep(500);
-    await cli("settings", "protected-hosts", "");
+    await unprotect();
     return server.hits === 0 && batch.results[1].error === "host-protected" ? "" : server.hits + " ação(ões) " + show(batch.results);
   });
 }
@@ -910,17 +910,17 @@ for (const [name, command] of [
   ["o resto das teclas", { action: "key", key: "ArrowDown ArrowUp ArrowLeft ArrowRight Home End PageUp PageDown", repeat: 100 }],
   ["o resto da digitação humana", { action: "type", selector: "#field", text: "z".repeat(40), humanLike: true }]
 ]) {
-  check("site protegido não recebe " + name + " quando a aba navega no meio", "/exit", async ({ cli, json, tab, server }) => {
+  check("site protegido não recebe " + name + " quando a aba navega no meio", "/exit", async ({ cli, json, tab, server, unprotect }) => {
     await cli("settings", "protected-hosts", "127.0.0.1");
     server.hits = 0;
     const stopped = await json({ ...command, tabId: tab });
     await sleep(300);
-    await cli("settings", "protected-hosts", "");
+    await unprotect();
     return server.hits === 0 && stopped.error === "page-navigated" ? "" : server.hits + " tecla(s) " + show(stopped);
   });
 }
 
-check("site protegido não recebe clique nem tecla dentro de iframe", "/frame", async ({ cli, js, tab, server }) => {
+check("site protegido não recebe clique nem tecla dentro de iframe", "/frame", async ({ cli, js, tab, server, unprotect }) => {
   await cli("settings", "protected-hosts", "127.0.0.1");
   server.hits = 0;
   const clicked = await cli("click", "50,20", tab);
@@ -928,14 +928,14 @@ check("site protegido não recebe clique nem tecla dentro de iframe", "/frame", 
   const errors = [clicked, await cli("key", "Tab", tab), await cli("type", "abc", tab)].map((answer) => answer.error);
   await sleep(200);
   const refusedHits = server.hits;
-  await cli("settings", "protected-hosts", "");
+  await unprotect();
   await cli("click", "50,20", tab);
   await sleep(200);
   const passed = refusedHits === 0 && server.hits > 0 && errors.every((error) => error === "host-protected");
   return passed ? "" : show([refusedHits, server.hits, errors]);
 });
 
-check("site protegido não recebe o arraste quando a rolagem muda o iframe de lugar", "/drag-to-frame", async ({ cli, json, js, tab, server }) => {
+check("site protegido não recebe o arraste quando a rolagem muda o iframe de lugar", "/drag-to-frame", async ({ cli, json, js, tab, server, unprotect }) => {
   const zone = await js("(({ left, top }) => ({ x: Math.round(left + 60), y: Math.round(top + 40) }))(document.getElementById('zone').getBoundingClientRect())");
   const drag = () => json({ action: "drag", origin: { selector: "#card" }, destination: zone, tabId: tab });
   await cli("settings", "protected-hosts", "127.0.0.1");
@@ -943,7 +943,7 @@ check("site protegido não recebe o arraste quando a rolagem muda o iframe de lu
   const refused = await drag();
   await sleep(300);
   const leaked = server.hits - before;
-  await cli("settings", "protected-hosts", "--clear");
+  await unprotect();
   await js("window.scrollTo(0, 0), 1");
   const dropped = await drag();
   await sleep(300);
@@ -951,7 +951,7 @@ check("site protegido não recebe o arraste quando a rolagem muda o iframe de lu
   return leaked === 0 && refused.error === "host-protected" && received === 1 ? "" : show([leaked, received, refused, dropped]);
 });
 
-check("site protegido não recebe a tecla que vem depois do Tab que entra no iframe", "/frame", async ({ cli, tab, base, server }) => {
+check("site protegido não recebe a tecla que vem depois do Tab que entra no iframe", "/frame", async ({ cli, tab, base, server, unprotect }) => {
   await cli("settings", "protected-hosts", "127.0.0.1");
   server.hits = 0;
   const errors = [];
@@ -960,7 +960,7 @@ check("site protegido não recebe a tecla que vem depois do Tab que entra no ifr
     errors.push((await cli("key", "Tab Enter", tab)).error);
     await sleep(100);
   }
-  await cli("settings", "protected-hosts", "");
+  await unprotect();
   return server.hits === 0 && errors.every((error) => error === "host-protected") ? "" : show([server.hits, errors]);
 });
 
@@ -971,19 +971,49 @@ check("tabId inválido no JSON não age na aba do grupo", "/", async ({ json, js
   return clicks === 0 && errors.every((error) => error === "invalid-tab-id") ? "" : show([clicks, errors]);
 });
 
-check("lista de hosts recusa entrada que nunca casaria", "/", async ({ cli }) => {
+check("por comando, a lista de sites protegidos só cresce", "/", async ({ cli, tab, base, unprotect }) => {
+  await cli("settings", "protected-hosts", base);
+  const added = await cli("settings", "protected-hosts", "pay.dev");
+  const cleared = await cli("settings", "protected-hosts", "--clear");
+  const clicked = await cli("click", "Salvar", tab);
+  await unprotect();
+  const passed = added.settings?.protectedHosts === "localhost, pay.dev" && cleared.error === "popup-only" && clicked.error === "host-protected";
+  return passed ? "" : show([added, cleared, clicked]);
+});
+
+check("aba fora do grupo só recebe comando com --any-tab", "/", async ({ cli, base, openOutside }) => {
+  const outside = await openOutside(base + "/?fora");
+  const refused = [await cli("click", "Salvar", outside), await cli("open", base + "/two", outside), await cli("navigate", base + "/two", outside)];
+  const allowed = await cli("click", "Salvar", outside, "--any-tab");
+  const { value: clicks } = await cli("js", "window.clicks || 0", outside, "--any-tab");
+  const { tabs } = await cli("tabs");
+  const { inTestGroup } = tabs.find(({ tabId }) => tabId === outside);
+  const passed = refused.every(({ error }) => error === "tab-outside-group") && allowed.ok && clicks === 1 && !inTestGroup;
+  return passed ? "" : show([refused, allowed, clicks, inTestGroup]);
+});
+
+check("fill sem o valor não apaga o campo", "/panel", async ({ cli, js, tab }) => {
+  await js("document.body.insertAdjacentHTML('afterbegin', '<input id=\"filled\" placeholder=\"Preenchido\" value=\"Marina\">'), 1");
+  const refused = await cli("fill", "Preenchido", "--tab", tab);
+  const kept = await js("document.getElementById('filled').value");
+  const emptied = await cli("fill", "Preenchido", "", tab);
+  const passed = refused.error === "value-required" && kept === "Marina" && emptied.value === "";
+  return passed ? "" : show([refused, kept, emptied]);
+});
+
+check("lista de hosts recusa entrada que nunca casaria", "/", async ({ cli, unprotect }) => {
   const saved = await cli("settings", "protected-hosts", "*empresa.com");
-  await cli("settings", "protected-hosts", "");
+  await unprotect();
   return saved.error === "invalid-host" ? "" : show(saved);
 });
 
-check("login automático não clica em host protegido após redirecionar", "/", async ({ cli, tab, base, server }) => {
+check("login automático não clica em host protegido após redirecionar", "/", async ({ cli, tab, base, server, unprotect }) => {
   await cli("settings", "auto-login-hosts", "localhost");
   await cli("settings", "protected-hosts", "127.0.0.1");
   server.hits = 0;
   const landed = await cli("navigate", base + "/sso", tab);
   await cli("settings", "auto-login-hosts", "");
-  await cli("settings", "protected-hosts", "");
+  await unprotect();
   return server.hits === 0 ? "" : server.hits + " envio(s) " + show(landed.autoLoginResult);
 });
 

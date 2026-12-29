@@ -178,6 +178,22 @@ async function saveSetting(key, value) {
   return { ok: true, settings };
 }
 
+const inSavingOrder = createQueue();
+
+// O que chega pela ponte só aumenta a lista de sites só de leitura: quem ela limita não pode afrouxá-la.
+// Tirar um site é com o usuário, no popup.
+function saveSettingFromCommand(key, value) {
+  return inSavingOrder(() => (key === "protectedHosts" ? addProtectedHosts(value) : saveSetting(key, value)));
+}
+
+async function addProtectedHosts(value) {
+  const added = normalizeSetting("protectedHosts", value);
+  if (added.error) return added;
+  if (!added.value) return { error: "popup-only", hint: "por comando só dá para acrescentar sites; para tirar, use o popup da extensão, em Preferências" };
+  const hosts = [settings.protectedHosts, added.value].flatMap((list) => list.split(", ")).filter(Boolean);
+  return saveSetting("protectedHosts", Array.from(new Set(hosts)).join(", "));
+}
+
 function cursorStyle() {
   const hex = settings.accentColor.slice(1);
   const channels = [0, 2, 4].map((start) => parseInt(hex.slice(start, start + 2), 16));
@@ -298,17 +314,6 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return { error: "unknown-action" };
   };
   handlePopup().then(respond).catch((error) => {
-    respond({ error: String(error && error.message ? error.message : error) });
-  });
-  return true;
-});
-
-chrome.runtime.onMessageExternal.addListener((message, sender, respond) => {
-  if (!sender.url || !sender.url.startsWith("http://127.0.0.1:3939/")) {
-    respond({ error: "invalid-origin" });
-    return;
-  }
-  settingsReady.then(() => handle(message)).then(respond).catch((error) => {
     respond({ error: String(error && error.message ? error.message : error) });
   });
   return true;

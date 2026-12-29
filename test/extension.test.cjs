@@ -27,11 +27,11 @@ function load(files, exposed, globals = {}) {
 
 // abandoned diz se a ponte responde que ninguém mais espera o comando, e pendingDelayMs, quanto ela demora para dizer.
 // A folga da fila fica curta para o teste.
-function loadBackground({ bridge = null, abandoned = false, pendingDelayMs = 0, groups = [], tabs = [], getTab = async (id) => ({ id }), settings = {}, globals: extraGlobals = {} } = {}) {
+function loadBackground({ bridge = null, abandoned = false, pendingDelayMs = 0, groups = [], tabs = [], getTab = async (id) => ({ id, groupId: 1 }), settings = {}, globals: extraGlobals = {} } = {}) {
   const chrome = {
-    runtime: { onMessage: event, onMessageExternal: event, onInstalled: event, onStartup: event, getManifest: () => ({ version: "t" }) },
+    runtime: { onMessage: event, onInstalled: event, onStartup: event, getManifest: () => ({ version: "t" }) },
     tabs: { onActivated: event, onRemoved: event, onUpdated: event, query: async () => tabs, get: getTab },
-    tabGroups: { onUpdated: event, query: async () => groups },
+    tabGroups: { onUpdated: event, query: async () => groups, get: async (id) => groups.find((group) => group.id === id) || { id, title: "Ghostab" } },
     storage: { local: { get: async (defaults) => ({ ...defaults, ...settings }), set: async () => {} } }
   };
   const quickTimeout = (run, ms) => {
@@ -425,7 +425,7 @@ test("detach-all leaves the tabs in use alone and lists them", async () => {
 
 // A aba diz que há outra página a caminho pelas próximas pendingReads leituras; o relógio anda stepMs a cada consulta.
 function loadLeavingTab({ pendingReads, stepMs = 1 }) {
-  const tab = { id: 7, url: "https://app.dev/lista" };
+  const tab = { id: 7, groupId: 1, url: "https://app.dev/lista" };
   const state = { reads: 0, now: 0 };
   const get = async () => {
     state.reads += 1;
@@ -527,6 +527,55 @@ test("streamed commands survive split UTF-8 characters and shared chunks", async
   assert.equal(bridge.replies[4].text, "legacy");
 });
 
+// A aba 7 é do Ghostab, a 8 está num grupo do usuário e a 9, solta. O navigate mostra em que aba o comando agiu.
+function loadMixedTabs() {
+  const visited = [];
+  const groupOf = { 7: 1, 8: 2, 9: -1 };
+  const background = loadBackground({
+    groups: [{ id: 1, title: "Ghostab · teste" }, { id: 2, title: "Pessoal" }],
+    getTab: async (id) => ({ id, windowId: 1, groupId: groupOf[id], url: "https://app.dev/", status: "complete" })
+  });
+  background.chrome.tabs.update = async (id) => { visited.push(id); };
+  const navigate = (more) => background.handle({ action: "navigate", url: "https://app.dev/", waitForLoad: false, ...more });
+  return { ...background, visited, navigate };
+}
+
+test("a tab outside the Ghostab groups is refused unless the command asks for it", async () => {
+  const { handle, navigate, visited } = loadMixedTabs();
+  for (const tabId of [8, 9]) {
+    assert.equal((await navigate({ tabId })).error, "tab-outside-group", String(tabId));
+    assert.equal((await handle({ action: "open", url: "https://app.dev/", tabId })).error, "tab-outside-group", String(tabId));
+    assert.equal((await handle({ action: "front", tabId })).error, "tab-outside-group", String(tabId));
+  }
+  assert.deepEqual(visited, []);
+  assert.equal((await navigate({ tabId: 7 })).error, undefined);
+  assert.equal((await navigate({ tabId: 9, anyTab: true })).error, undefined);
+  assert.deepEqual(visited, [7, 9]);
+});
+
+test("naming a group of the user does not reach its tabs", async () => {
+  const { chrome, navigate, visited } = loadMixedTabs();
+  chrome.tabGroups.query = async () => [{ id: 2, title: "Pessoal" }];
+  chrome.tabs.query = async () => [{ id: 8, groupId: 2, active: true }];
+  assert.equal((await navigate({ groupName: "Pessoal" })).error, "tab-outside-group");
+  assert.deepEqual(visited, []);
+});
+
+test("a batch lets its steps out of the group only when it says so", async () => {
+  const { handle, visited } = loadMixedTabs();
+  const steps = [{ action: "navigate", url: "https://app.dev/", waitForLoad: false }];
+  assert.equal((await handle({ action: "batch", tabId: 9, steps })).results[0].error, "tab-outside-group");
+  assert.equal((await handle({ action: "batch", tabId: 9, anyTab: true, steps })).ok, true);
+  assert.deepEqual(visited, [9]);
+});
+
+test("a field is not erased when the value is missing", async () => {
+  const { handle } = loadBackground();
+  for (const command of [{ action: "fill", placeholder: "Nome" }, { action: "form-input", ref: "ref_1" }]) {
+    assert.equal((await handle({ ...command, tabId: 7 })).error, "value-required", command.action);
+  }
+});
+
 test("reload waits for what has arrived, lets other tabs work and leaves nothing on its way", async () => {
   const bridge = fakeBridge();
   const background = loadBackground({ bridge });
@@ -569,6 +618,19 @@ test("restoring the defaults keeps the lists the user typed", async () => {
   await settle();
   const { settings } = await background.saveSetting("reset");
   assert.deepEqual(plain({ ...settings }), { ...plain(settings), ...lists, showCursor: true, accentColor: "#C6613F" });
+});
+
+test("a command adds protected sites but never takes one out", async () => {
+  const { handle, saveSetting } = loadBackground({ settings: { protectedHosts: "pay.dev" } });
+  await settle();
+  const list = async () => (await handle({ action: "settings", key: "autoLoginHosts", value: "" })).settings.protectedHosts;
+  const save = (value) => handle({ action: "settings", key: "protectedHosts", value });
+  for (const value of ["", undefined, " , "]) assert.equal((await save(value)).error, "popup-only", String(value));
+  await Promise.all([save("app.dev"), save("https://pay.dev/x, *.corp.dev")]);
+  assert.equal(await list(), "pay.dev, app.dev, *.corp.dev");
+  assert.equal((await save("*errado")).error, "invalid-host");
+  assert.equal(await list(), "pay.dev, app.dev, *.corp.dev");
+  assert.equal((await saveSetting("protectedHosts", "")).settings.protectedHosts, "");
 });
 
 test("a command sees which tabs others are using and holds the one it has just opened", async () => {

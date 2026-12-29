@@ -10,6 +10,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { startPages } = require("./pages.cjs");
 const { checks } = require("./checks.cjs");
+const { extensionId } = require("../bridge.cjs");
 
 const sourceDir = path.resolve(process.env.GHOSTAB_SOURCE || path.join(__dirname, ".."));
 const firstPort = Number(process.env.GHOSTAB_E2E_PORT) || 3940;
@@ -107,11 +108,11 @@ async function enableDeveloperMode({ send, evaluateIn }) {
   await send("Target.closeTarget", { targetId });
 }
 
-// O zoom do navegador só muda por dentro da extensão.
-async function setZoom({ send, evaluateIn }, tabId, factor) {
+// Há o que só se faz por dentro da extensão, como mudar o zoom do navegador. O Chrome traz outras com um background.js.
+async function runInExtension({ send, evaluateIn }, expression) {
   const { targetInfos } = await send("Target.getTargets");
-  const extension = targetInfos.find(({ type, url }) => type === "service_worker" && url.endsWith("/background.js"));
-  await evaluateIn(extension.targetId, "chrome.tabs.setZoom(" + tabId + ", " + factor + ")");
+  const extension = targetInfos.find(({ type, url }) => type === "service_worker" && url === "chrome-extension://" + extensionId + "/background.js");
+  if (!(await evaluateIn(extension.targetId, expression))) throw new Error("a extensão não executou: " + expression);
 }
 
 function createCli(appDir) {
@@ -227,7 +228,15 @@ async function runShard(shardIndex, shardCount) {
       server: pages.state,
       json: (payload) => cli("json", JSON.stringify(payload)),
       js: async (code, tabId = tab) => (await cli("js", code, tabId)).value,
-      setZoom: (factor) => setZoom(debug, tab, factor),
+      setZoom: (factor) => runInExtension(debug, "chrome.tabs.setZoom(" + tab + ", " + factor + ")"),
+      // O que o popup faz quando o usuário esvazia a lista; pela CLI ela só cresce.
+      unprotect: () => runInExtension(debug, 'saveSetting("protectedHosts", "")'),
+      // Uma aba do usuário: aberta por fora do Ghostab e sem grupo.
+      async openOutside(url) {
+        await debug.send("Target.createTarget", { url });
+        const { tabs } = await cli("tabs");
+        return tabs.find((other) => other.url === url).tabId;
+      },
       writeJson(name, content) {
         const file = path.join(workDir, name);
         fs.writeFileSync(file, JSON.stringify(content));
