@@ -500,6 +500,33 @@ test("an invalid tab id is refused instead of meaning the active tab", async () 
   }
 });
 
+test("streamed commands survive split UTF-8 characters and shared chunks", async () => {
+  const bridge = fakeBridge();
+  const bytes = Buffer.from([1, 2, 3].map((id) => JSON.stringify({ id, command: { action: "ping", text: "Café " + id } }) + "\n").join(""));
+  const split = bytes.indexOf("é") + 1;
+  let requests = 0;
+  const fetch = async (url, options) => {
+    if (url.includes("/poll") && ++requests === 1) {
+      assert.ok(url.includes("stream=1"));
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes.subarray(0, split));
+          controller.enqueue(bytes.subarray(split));
+          controller.close();
+        }
+      }), { headers: { "content-type": "application/x-ndjson" } });
+    }
+    return bridge.fetch(url, options);
+  };
+  const background = loadBackground({ bridge, globals: { fetch, TextDecoderStream } });
+  background.replaceHandle(async ({ text }) => ({ text }));
+  await until(() => bridge.replies[3] && bridge.isPolled());
+  assert.deepEqual([1, 2, 3].map((id) => bridge.replies[id].text), ["Café 1", "Café 2", "Café 3"]);
+  bridge.send(4, { action: "ping", text: "legacy" });
+  await until(() => bridge.replies[4]);
+  assert.equal(bridge.replies[4].text, "legacy");
+});
+
 test("reload waits for what has arrived, lets other tabs work and leaves nothing on its way", async () => {
   const bridge = fakeBridge();
   const background = loadBackground({ bridge });

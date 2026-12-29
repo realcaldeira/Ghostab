@@ -509,6 +509,36 @@ async function settleReloads() {
   return isLeaving;
 }
 
+function receiveCommand(item) {
+  if (!item?.id || !item.command || item.noop) return;
+  lastContact = new Date().toISOString();
+  if (item.command.action === "reload") waitingReloads.push({ item, deadline: deadlineOf(item) });
+  else processCommand(item);
+}
+
+async function readPoll(response) {
+  if (response.headers?.get("content-type") !== "application/x-ndjson") {
+    receiveCommand(await response.json());
+    return;
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const lines = (buffer + value).split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (line) receiveCommand(JSON.parse(line));
+      }
+    }
+    if (buffer) throw new Error("incomplete-command");
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
 async function runBridgeLoop() {
   if (bridgeLoopRunning) return;
   bridgeLoopRunning = true;
@@ -517,42 +547,30 @@ async function runBridgeLoop() {
     while (true) {
       // O que chegar depois disso espera, na ponte, a extensão que vai entrar no lugar desta.
       if (await settleReloads()) await sleep(reloadPauseMs);
-      let item = null;
+      const abortController = new AbortController();
+      const pollTimer = setTimeout(() => abortController.abort(), 25000);
       try {
-        const abortController = new AbortController();
-        const pollTimer = setTimeout(() => abortController.abort(), 25000);
-        const wait = waitingReloads.length ? "?wait=" + reloadPollMs : "";
+        const wait = waitingReloads.length ? "?wait=" + reloadPollMs : "?stream=1";
         const response = await fetch(`${bridgeOrigin}/poll${wait}`, {
           method: "POST",
           cache: "no-store",
           signal: abortController.signal
-        }).finally(() => clearTimeout(pollTimer));
-        if (!response.ok) {
-          consecutiveFailures += 1;
-          bridgeConnected = false;
-          updateBadge();
-          if (consecutiveFailures >= 5) break;
-          await sleep(3000);
-          continue;
-        }
-        consecutiveFailures = 0;
+        });
+        if (!response.ok) throw new Error("poll-refused-" + response.status);
         bridgeConnected = true;
         lastContact = new Date().toISOString();
         updateBadge();
-        item = await response.json();
+        await readPoll(response);
+        consecutiveFailures = 0;
       } catch (error) {
         consecutiveFailures += 1;
         bridgeConnected = false;
         updateBadge();
         if (consecutiveFailures >= 5) break;
         await sleep(3000);
-        continue;
+      } finally {
+        clearTimeout(pollTimer);
       }
-      if (!item || item.noop || !item.id || !item.command) {
-        continue;
-      }
-      if (item.command.action === "reload") waitingReloads.push({ item, deadline: deadlineOf(item) });
-      else processCommand(item);
     }
   } finally {
     bridgeLoopRunning = false;

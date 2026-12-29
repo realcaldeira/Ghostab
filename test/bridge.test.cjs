@@ -266,6 +266,41 @@ test("bridge", async (t) => {
     assert.deepEqual((await pending).body, { ok: true });
   });
 
+  await t.test("a stream checks the origin, delivers in order and ends at reload", async () => {
+    assert.equal((await call("/poll?stream=1")).status, 403);
+    const stream = await new Promise((resolve, reject) => {
+      const request = http.request({
+        host: "127.0.0.1", port: server.address().port, path: "/poll?stream=1", method: "POST",
+        headers: { host: "127.0.0.1:3939", origin: extensionOrigin }
+      }, resolve);
+      request.on("error", reject);
+      request.end();
+    });
+    assert.equal(stream.headers["content-type"], "application/x-ndjson");
+    const first = command({ action: "click", text: "Café\nnext" });
+    await until(async () => await queueSize() === 1);
+    const second = command({ action: "reload" });
+    let text = "";
+    stream.setEncoding("utf8");
+    for await (const chunk of stream) text += chunk;
+    const [click, reload] = text.trim().split("\n").map(JSON.parse);
+    assert.equal(click.command.text, "Café\nnext");
+    assert.equal(reload.command.action, "reload");
+    assert.ok(click.limitMs > 0 && click.id !== reload.id);
+    await reply({ id: reload.id, response: { n: 2 } });
+    await reply({ id: click.id, response: { n: 1 } });
+    assert.deepEqual([(await first).body.n, (await second).body.n], [1, 2]);
+    assert.equal((await call("/status", { method: "GET" })).body.waitingPollers, 0);
+  });
+
+  await t.test("an idle stream expires without consuming the next command", async () => {
+    assert.equal((await poll("?stream=1&wait=50")).body, null);
+    const pending = command({ action: "ping" });
+    const { body } = await poll();
+    await reply({ id: body.id, response: { ok: true } });
+    assert.ok((await pending).body.ok);
+  });
+
   await t.test("a poll can ask for a short wait", async () => {
     const startedAt = Date.now();
     assert.deepEqual((await poll("?wait=50")).body, { noop: true });
