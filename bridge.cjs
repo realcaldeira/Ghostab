@@ -174,9 +174,21 @@ function isExtensionConnected() {
 
 function dispatchQueue() {
   while (commandQueue.length > 0 && waitingPollers.length > 0) {
-    const poller = waitingPollers.shift();
-    clearTimeout(poller.timer);
-    sendJson(poller.response, 200, takeQueuedCommand(), poller.cors);
+    const poller = waitingPollers[0];
+    const { response } = poller;
+    if (response.destroyed || response.writableEnded) {
+      poller.remove();
+      continue;
+    }
+    const item = takeQueuedCommand();
+    if (poller.stream) {
+      const writable = response.write(JSON.stringify(item) + "\n");
+      if (writable && item.command.action !== "reload") continue;
+      response.end();
+    } else {
+      sendJson(response, 200, item, poller.cors);
+    }
+    poller.remove();
   }
 }
 
@@ -330,25 +342,36 @@ function handlePoll(request, response) {
   }
   const cors = extensionCorsHeaders(request);
   lastExtensionContact = Date.now();
-  if (commandQueue.length > 0) {
-    sendJson(response, 200, takeQueuedCommand(), cors);
-    return;
-  }
   // Com um reload à espera, a extensão pede respostas curtas para ver logo quando pode recarregar.
-  const wantedMs = Number(new URL(request.url, bridgeOrigin).searchParams.get("wait"));
-  const entry = { response, cors, timer: null };
+  const params = new URL(request.url, bridgeOrigin).searchParams;
+  const wantedMs = Number(params.get("wait"));
+  const stream = params.get("stream") === "1";
+  if (stream) {
+    response.writeHead(200, {
+      ...cors,
+      "content-type": "application/x-ndjson",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    });
+    response.flushHeaders();
+  }
+  const entry = {
+    response, cors, stream,
+    remove() {
+      const idx = waitingPollers.indexOf(entry);
+      if (idx >= 0) waitingPollers.splice(idx, 1);
+      clearTimeout(entry.timer);
+    }
+  };
   entry.timer = setTimeout(() => {
-    const idx = waitingPollers.indexOf(entry);
-    if (idx >= 0) waitingPollers.splice(idx, 1);
+    entry.remove();
     lastExtensionContact = Date.now();
-    sendJson(response, 200, { noop: true }, cors);
+    if (stream) response.end();
+    else sendJson(response, 200, { noop: true }, cors);
   }, wantedMs > 0 ? Math.min(wantedMs, longPollMs) : longPollMs);
-  response.on("close", () => {
-    const idx = waitingPollers.indexOf(entry);
-    if (idx >= 0) waitingPollers.splice(idx, 1);
-    clearTimeout(entry.timer);
-  });
+  response.once("close", entry.remove);
   waitingPollers.push(entry);
+  dispatchQueue();
 }
 
 function handleExtensionReply(request, response) {

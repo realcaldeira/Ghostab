@@ -174,7 +174,7 @@ function explainFailure(error) {
 }
 
 // A ponte responde na hora, menos a um comando, que pode levar o tempo que ela dá à extensão.
-function sendRequest(method, route, body) {
+function sendRequest(method, route, body, agent) {
   const timeout = answerLimitMs + (route === "/command" ? commandTimeoutMs(body) : 0);
   return new Promise((resolve, reject) => {
     const payload = body ? Buffer.from(JSON.stringify(body), "utf8") : null;
@@ -183,7 +183,7 @@ function sendRequest(method, route, body) {
       headers["content-type"] = "application/json; charset=utf-8";
       headers["content-length"] = String(payload.length);
     }
-    const request = http.request({ host: bridgeHost, port: bridgePort, method, path: route, headers, timeout }, (response) => {
+    const request = http.request({ host: bridgeHost, port: bridgePort, method, path: route, headers, timeout, agent }, (response) => {
       const chunks = [];
       response.on("data", (chunk) => chunks.push(chunk));
       response.on("end", () => {
@@ -520,9 +520,9 @@ function sleep(ms) {
 }
 
 // null quando não há ninguém na porta; lança quando não dá para saber, ou quando quem atende trava ou não é a ponte.
-async function readBridge() {
+async function readBridge(agent) {
   try {
-    const { body } = await sendRequest("GET", "/status");
+    const { body } = await sendRequest("GET", "/status", undefined, agent);
     if (!body || typeof body.connected !== "boolean") throw bridgeError("port-in-use");
     return body;
   } catch (error) {
@@ -604,15 +604,15 @@ async function runStart() {
   };
 }
 
-async function readStatus() {
-  const body = await readBridge();
+async function readStatus(agent) {
+  const body = await readBridge(agent);
   return body ? { status: 200, body } : { status: 503, body: { error: "bridge-not-running", connected: false, hint: "rode: node cli.cjs start" } };
 }
 
 // Lança o que impediu a entrega. Depois de entregue, não dá para saber se o comando foi executado.
-async function sendCommand({ method, route, body }) {
+async function sendCommand({ method, route, body }, agent) {
   try {
-    return await sendRequest(method, route, body);
+    return await sendRequest(method, route, body, agent);
   } catch (error) {
     if (undeliveredErrors.has(error.code)) throw error;
     const problem = error.details || { error: "bridge-connection-lost", message: error.message };
@@ -620,29 +620,88 @@ async function sendCommand({ method, route, body }) {
   }
 }
 
-async function runCommand(request) {
+async function runCommand(request, agent) {
   try {
-    return await sendCommand(request);
+    return await sendCommand(request, agent);
   } catch (error) {
     if (error.code !== "ECONNREFUSED") throw error;
   }
   const readiness = await ensureReady(startWaitMs);
-  return readiness.ready ? sendCommand(request) : { status: 503, body: readiness };
+  return readiness.ready ? sendCommand(request, agent) : { status: 503, body: readiness };
+}
+
+function resultBody(result) {
+  return result.body || (result.status >= 400 ? { error: "bridge-refused", status: result.status } : result.body);
+}
+
+function errorBody(error) {
+  return error.details || { error: error.code || error.message, message: error.message };
+}
+
+function createSession() {
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  let tail = Promise.resolve();
+  let closed = false;
+  async function execute(args) {
+    if (!Array.isArray(args) || !args.length || !args.every((arg) => typeof arg === "string")) {
+      return { error: "invalid-session-command" };
+    }
+    const request = buildRequest(args);
+    if (request.body?.localScript) return { error: "unsupported-session-command" };
+    return resultBody(request.route === "/status" ? await readStatus(agent) : await runCommand(request, agent));
+  }
+  return {
+    run(args) {
+      if (closed) return Promise.resolve({ error: "session-closed" });
+      tail = tail.then(() => execute(args)).catch(errorBody);
+      return tail;
+    },
+    async close() {
+      closed = true;
+      await tail;
+      agent.destroy();
+    }
+  };
+}
+
+async function runSession() {
+  const { createInterface } = require("node:readline");
+  const input = createInterface({ input: process.stdin, terminal: false, crlfDelay: Infinity });
+  const session = createSession();
+  try {
+    for await (const line of input) {
+      if (!line.trim()) continue;
+      let body;
+      try {
+        body = await session.run(JSON.parse(line));
+      } catch {
+        body = { error: "invalid-json" };
+      }
+      if (body?.error) process.exitCode = 1;
+      if (!process.stdout.write(JSON.stringify(body) + "\n")) {
+        await new Promise((resolve) => process.stdout.once("drain", resolve));
+      }
+    }
+  } finally {
+    input.close();
+    await session.close();
+  }
 }
 
 function finish(result) {
-  const body = result.body || (result.status >= 400 ? { error: "bridge-refused", status: result.status } : result.body);
+  const body = resultBody(result);
   console.log(JSON.stringify(body, null, 2));
   if (result.status >= 400 || (body && body.error)) process.exitCode = 1;
 }
 
 function fail(error) {
-  console.log(JSON.stringify(error.details || { error: error.code || error.message, message: error.message }, null, 2));
+  process.stdout.write(JSON.stringify(errorBody(error), null, 2) + "\n");
   process.exitCode = 1;
 }
 
 async function run(commandLine) {
   const firstWord = legacyCommandNames[commandLine[0]] || commandLine[0];
+  if (firstWord === "session") return runSession();
   if (firstWord === "help") {
     console.log(fs.readFileSync(guidePath, "utf8"));
     return;
@@ -665,6 +724,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  createSession,
   commandNames: Object.keys(commandBuilders),
   buildRequest,
   parseFlags,

@@ -36,6 +36,23 @@ Para encerrar a ponte, rode `node cli.cjs stop`. Depois de atualizar o projeto o
 4. **Capturar evidências e diagnósticos:** `screenshot /tmp/tela.png <tabId>`, `text <tabId>`, `console <tabId>`, `network <tabId>`.
 5. **Encerrar:** `detach <tabId>` e `close <tabId>`.
 
+### Sessão persistente
+
+Execute `node cli.cjs session` uma vez. Envie uma lista JSON de argumentos por linha na entrada padrão. Todos os argumentos são strings, inclusive o ID da aba. Por exemplo, se `tabs` devolveu uma aba com ID 123, use as linhas abaixo.
+
+```jsonl
+["tree", "123", "interactive"]
+["click", "Salvar", "--tab", "123"]
+["wait", "Salvo", "123"]
+```
+
+Cada linha não vazia produz uma única resposta JSON na saída padrão, em ordem. A sessão continua após um erro e retorna código de saída 1 ao terminar se alguma linha falhou. Para decidir se deve continuar, aguarde a resposta de cada pedido antes de enviar o próximo.
+
+- A sessão aceita `status` e os comandos da ponte, inclusive `json`, `batch` e `reload`. Execute `start`, `stop`, `restart`, `help` e `silent-debugger` fora dela.
+- JSON malformado retorna `invalid-json`. Uma lista vazia, um objeto ou argumentos que não sejam strings retornam `invalid-session-command`. Scripts locais retornam `unsupported-session-command`.
+- Em Node.js, `require("./cli.cjs").createSession()` devolve um cliente com `run(args)` e `close()`. Ambos retornam promessas. Confira o campo `error` da resposta de `run`. O cliente enfileira chamadas simultâneas e aceita apenas um pedido por vez na ponte. Use sessões distintas para trabalhar em paralelo.
+- Feche a entrada padrão ou aguarde `session.close()` para concluir a fila e liberar o cliente. Novos pedidos após o fechamento retornam `session-closed`. Se a conexão cair durante uma ação, confira a página antes de tentar de novo.
+
 ## 3. Execução em lote (`batch`)
 
 Para executar múltiplos passos em uma única requisição, salve um JSON e rode `batch`:
@@ -63,7 +80,7 @@ Por padrão, o lote interrompe no primeiro erro informando qual passo falhou (`c
 
 | Categoria | Comandos |
 |---|---|
-| Inicialização | `start` · `stop` · `restart` · `status` · `reload` · `help` |
+| Inicialização | `start` · `stop` · `restart` · `status` · `reload` · `session` · `help` |
 | Abas e grupos | `tabs` · `groups` · `open <URL> [tabId] --group <nome>` · `close <tabId>` |
 | Navegação | `navigate <URL> <tabId>` · `back <tabId>` · `forward <tabId>` |
 | Leitura | `tree <tabId> [interactive]` · `find "<texto>" <tabId>` · `text <tabId>` · `read <tabId>` · `toasts <tabId>` |

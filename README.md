@@ -90,6 +90,7 @@ A **Visão geral** reúne abas, sessões, atalhos e ações recentes. Em **Apar�
 | Quero… | Comando |
 |---|---|
 | Consultar a conexão | `node cli.cjs status` |
+| Manter o cliente aberto entre comandos | `node cli.cjs session` |
 | Listar abas e grupos | `node cli.cjs tabs` |
 | Clicar pela referência mostrada por `tree` | `node cli.cjs click ref_7 123` |
 | Ver preferências | `node cli.cjs settings` |
@@ -98,6 +99,35 @@ A **Visão geral** reúne abas, sessões, atalhos e ações recentes. Em **Apar�
 | Abrir a ajuda no terminal | `node cli.cjs help` |
 
 A referência completa de comandos, lote (`batch`), gravação de GIF (`record-start` / `record-stop`) e tratamento de erros está em [`CLI.md`](CLI.md).
+
+### Sessão persistente
+
+Use uma sessão quando o próximo comando depender da resposta anterior. O Node continua aberto, reaproveita a conexão HTTP com a ponte e devolve uma resposta por vez. Se já conhece todos os passos, também pode enviá-los juntos em um [lote](CLI.md#3-execução-em-lote-batch).
+
+Execute `node cli.cjs session` e envie uma lista JSON de argumentos por linha, com os números entre aspas.
+
+```jsonl
+["ping"]
+["tabs"]
+```
+
+Em um script Node.js, use o `tabId` da resposta para continuar na mesma aba. O exemplo abaixo usa a sintaxe de módulos ES a partir da raiz do projeto.
+
+```js
+import { createSession } from "./cli.cjs";
+
+const session = createSession();
+try {
+  const page = await session.run(["open", "http://localhost:3000"]);
+  if (page.error) throw new Error(page.error);
+  const tree = await session.run(["tree", String(page.tabId), "interactive"]);
+  process.stdout.write(JSON.stringify(tree) + "\n");
+} finally {
+  await session.close();
+}
+```
+
+Ao fechar a entrada do terminal ou chamar `close()`, a sessão termina os pedidos já aceitos e libera a conexão. A ponte e as abas continuam abertas. Veja [formatos e erros da sessão](CLI.md#sessão-persistente).
 
 ## Preferências
 
@@ -256,6 +286,33 @@ Em um painel que atualiza só o número do pedido, o GIF passou de **945,9 kB pa
 
 </details>
 
+### Sessão e comunicação com a extensão
+
+**Seis cliques passaram de 294,7 para 199,0 ms** com a sessão já aberta. Mesmo incluindo a abertura e o encerramento de uma sessão para esses seis cliques, a economia foi de **55,3 ms**.
+
+| Operação | Antes | Depois | Redução do tempo |
+|---|---:|---:|---:|
+| 6 cliques, incluindo abrir e fechar a sessão | 294,73 ms | **239,44 ms** | 18,8% |
+| 6 cliques, sessão aberta no script Node.js | 294,73 ms | **198,96 ms** | 32,5% |
+| 1 `ping`, sessão aberta no script Node.js | 24,75 ms | **0,39 ms** | 98,4% |
+
+**Quanto veio da ponte?** A extensão agora recebe vários comandos pela mesma resposta HTTP, renovada a cada 20 segundos ou antes de uma recarga. Para medir esse efeito, mantivemos o cliente aberto nas duas versões e enviamos os mesmos pedidos diretamente à ponte.
+
+| Comunicação com a extensão | Antes | Depois | Redução do tempo |
+|---|---:|---:|---:|
+| 24 `ping` em sequência | 6,68 ms | **4,73 ms** | 29,2% |
+| 24 `ping` em paralelo | 5,09 ms | **2,43 ms** | 52,4% |
+
+<details>
+<summary><b>Como medimos a sessão e a ponte</b></summary>
+
+Comparamos a revisão `fbbe3c6` com esta versão em um Apple M6 com Node.js 26.15.0, dois perfis isolados do mesmo Chrome e pontes locais já conectadas. Alternamos a ordem das versões a cada rodada. Os valores são medianas e as porcentagens usam os tempos sem arredondamento.
+
+- **Sessão.** Descartamos 4 rodadas de aquecimento e medimos 24. Antes, cada comando iniciava um processo da CLI. Depois, testamos uma sessão de terminal por sequência e uma sessão mantida no script com `createSession()`. Cada clique aguardou a resposta do anterior. Conferimos o contador da página local em segundo plano, com o ponteiro visual desativado.
+- **Ponte.** Descartamos 10 rodadas de aquecimento e medimos 80 sem iniciar processos entre os envios. Cada tempo inclui as 24 respostas. O `ping` mede a comunicação com a extensão, sem renderização ou carregamento de páginas. Os percentuais das duas tabelas não se somam.
+
+</details>
+
 ### Automações
 
 | Operação | Antes | Depois | Redução do tempo |
@@ -268,7 +325,7 @@ Em um painel que atualiza só o número do pedido, o GIF passou de **945,9 kB pa
 
 As medianas desta tabela vêm de um ensaio separado de 45 rodadas por operação, anterior à otimização das capturas. O tempo do lote já inclui a captura daquela etapa.
 
-**Validação atual.** Foram 78 testes unitários e 134 checagens de ponta a ponta. Veja [como executar os testes](#atualizar-e-testar).
+**Cobertura.** A suíte inclui 84 testes unitários e 134 checagens de ponta a ponta. Veja [como executar os testes](#atualizar-e-testar).
 
 <details>
 <summary><b>O que cada suíte valida</b>, 134 de 134 checagens</summary>
@@ -543,7 +600,7 @@ npm run test:e2e
 | Arquivo | Papel |
 |---|---|
 | `manifest.json` | Declaração MV3 da extensão (permissões, ícones, ID determinístico) |
-| `background.js` | Service worker: polling da ponte, fila por aba, preferências, histórico e travas |
+| `background.js` | Service worker que recebe o fluxo de comandos da ponte e gerencia fila por aba, preferências, histórico e travas |
 | `actions.js` | Ações de navegação, clique, preenchimento, captura, lote e seleção |
 | `cdp.js` | Camada do Chrome DevTools Protocol (mouse, teclado, rede, console, dialogs) |
 | `accessibility.js` | Árvore de acessibilidade e busca com referências `ref_N` |
@@ -554,7 +611,7 @@ npm run test:e2e
 | `panel.html`, `panel.js` | Canal auxiliar da página da ponte |
 | `bridge.cjs` | Ponte HTTP local (`127.0.0.1:3939`) com validação de caminhos e fila |
 | `png.cjs` | Recompressão sem perdas dos PNGs antes da gravação em disco |
-| `cli.cjs` | Cliente de linha de comando multiplataforma |
+| `cli.cjs` | Cliente de linha de comando e sessões persistentes para terminal e Node.js |
 | `silent-debugger.cjs` | Gerenciador multiplataforma da flag `--silent-debugger-extension-api` |
 | `silent-debugger.ps1` | Helper PowerShell para atalhos do Chrome no Windows |
 | `CLI.md` | Referência de comandos, erros e comportamento da CLI |

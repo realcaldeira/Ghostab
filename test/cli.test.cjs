@@ -26,7 +26,7 @@ async function withCliOnPort(port, use, preload = "") {
       .replace("startWaitMs = 45000", "startWaitMs = 1500")
       .replace("answerLimitMs = 5000", "answerLimitMs = 500");
     fs.writeFileSync(script, source);
-    await use(runCli);
+    await use(runCli, script);
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }
@@ -59,6 +59,61 @@ async function withFakeBridge(t, answer, use) {
 }
 
 const build = (...args) => cli.buildRequest(args).body;
+
+test("a session queues commands, reuses a socket and drains before closing", async (t) => {
+  const sockets = new Set();
+  const received = [];
+  await withFakeBridge(t, (route, command, response) => {
+    sockets.add(response.socket);
+    received.push(command.action);
+    response.end(JSON.stringify({ ok: true, command }));
+  }, async (_, script) => {
+    const session = require(script).createSession();
+    const first = session.run(["click", "Next", "--tab", "12"]);
+    const bad = session.run(["click", "Next", "oops"]);
+    const last = session.run(["tabs"]);
+    await session.close();
+    assert.equal((await first).command.tabId, 12);
+    assert.equal((await bad).error, "invalid-tab-id");
+    assert.ok((await last).ok);
+    assert.deepEqual(received, ["click", "tabs"]);
+    assert.equal(sockets.size, 1);
+    assert.equal((await session.run(["ping"])).error, "session-closed");
+  });
+});
+
+test("session input produces one JSON reply per nonempty line and survives errors", async (t) => {
+  await withFakeBridge(t, (route, command, response) => {
+    response.end(JSON.stringify({ connected: true, action: command?.action }));
+  }, async (_, script) => {
+    const { code, replies } = await new Promise((resolve) => {
+      const child = execFile(process.execPath, [script, "session"], { timeout: 5000 }, (error, stdout) => {
+        resolve({ code: error?.code || 0, replies: stdout.trim().split("\n").map(JSON.parse) });
+      });
+      child.stdin.end('["status"]\r\n\n{\n[]\n["silent-debugger"]\n["ping"]');
+    });
+    assert.equal(code, 1);
+    assert.equal(replies[0].connected, true);
+    assert.deepEqual(replies.slice(1).map((r) => r.error || r.action), [
+      "invalid-json", "invalid-session-command", "unsupported-session-command", "ping"
+    ]);
+  });
+});
+
+test("a session never replays a lost command and reconnects for the next one", async (t) => {
+  const received = [];
+  await withFakeBridge(t, (route, command, response) => {
+    received.push(command.action);
+    if (command.action === "click") response.socket.destroy();
+    else response.end('{"ok":true}');
+  }, async (_, script) => {
+    const session = require(script).createSession();
+    assert.equal((await session.run(["click", "Next", "12"])).error, "bridge-connection-lost");
+    assert.ok((await session.run(["ping"])).ok);
+    await session.close();
+    assert.deepEqual(received, ["click", "ping"]);
+  });
+});
 
 test("--tab reaches every command that acts on a tab", () => {
   const withoutTab = new Set(["ping", "tabs", "groups", "detach-all", "settings", "silent-debugger", "reload", "close-bridge"]);
