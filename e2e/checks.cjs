@@ -1019,4 +1019,16 @@ check("wait-for-network não fica preso a pedido da página anterior", "/hanging
   return idle.ok ? "" : show(idle);
 });
 
+check("front mostra a aba que estava atrás, e um comando comum não", "/", async ({ cli, tab, base }) => {
+  const isActive = async (id) => (await cli("tabs")).tabs.find((item) => item.tabId === id).active;
+  const other = await cli("open", base + "/two", "--group", "e2e");
+  await cli("front", other.tabId);
+  await cli("text", tab);
+  const before = [await isActive(tab), await isActive(other.tabId)];
+  const shown = await cli("front", tab);
+  const after = [await isActive(tab), await isActive(other.tabId)];
+  await cli("close", other.tabId);
+  return shown.ok && show([before, after]) === "[[false,true],[true,false]]" ? "" : show([shown, before, after]);
+});
+
 module.exports = { checks };

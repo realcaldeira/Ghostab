@@ -251,6 +251,9 @@ async function handleAction(message) {
   if (action === "show") {
     return showWindowGroups(Number(message.windowId), message.groupName ? String(message.groupName) : "");
   }
+  if (action === "front") {
+    return bringToFront(message);
+  }
   if (action === "close-bridge") {
     await closeBridgeTabs();
     return { closed: true };
@@ -605,6 +608,17 @@ async function focusIfRequested(tab, focus) {
   if (!tab || !focus) return;
   await chrome.tabs.update(tab.id, { active: true });
   await chrome.windows.update(tab.windowId, { focused: true });
+}
+
+async function bringToFront(message) {
+  const tab = await resolveTab(message.tabId, message.groupName);
+  if (!tab) return { error: "no-tab" };
+  if (tab.groupId > 0) await chrome.tabGroups.update(tab.groupId, { collapsed: false });
+  await chrome.tabs.update(tab.id, { active: true });
+  const { state } = await chrome.windows.get(tab.windowId);
+  if (state === "minimized") await chrome.windows.update(tab.windowId, { state: "normal" });
+  await chrome.windows.update(tab.windowId, { focused: true });
+  return { ok: true, tabId: tab.id, windowId: tab.windowId };
 }
 
 const inGroupingOrder = createQueue();

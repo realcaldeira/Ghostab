@@ -81,7 +81,7 @@ Por padrão, o lote interrompe no primeiro erro informando qual passo falhou (`c
 | Categoria | Comandos |
 |---|---|
 | Inicialização | `start` · `stop` · `restart` · `status` · `reload` · `session` · `help` |
-| Abas e grupos | `tabs` · `groups` · `open <URL> [tabId] --group <nome>` · `close <tabId>` |
+| Abas e grupos | `tabs` · `groups` · `open <URL> [tabId] --group <nome>` · `front <tabId>` · `close <tabId>` |
 | Navegação | `navigate <URL> <tabId>` · `back <tabId>` · `forward <tabId>` |
 | Leitura | `tree <tabId> [interactive]` · `find "<texto>" <tabId>` · `text <tabId>` · `read <tabId>` · `toasts <tabId>` |
 | Mouse | `click <texto\|ref_N\|x,y> <tabId> [double\|triple\|right]` · `hover <alvo> <tabId>` · `drag <origem> <destino> <tabId>` (texto, `ref_N` ou `x,y`) |

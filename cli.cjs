@@ -356,6 +356,7 @@ const commandBuilders = {
   navigate: (rest) => ({ action: "navigate", url: rest[0], tabId: tabIdFrom(rest[1]), waitForLoad: true }),
   back: (rest) => ({ action: "back", tabId: tabIdFrom(rest[0]) }),
   forward: (rest) => ({ action: "forward", tabId: tabIdFrom(rest[0]) }),
+  front: (rest) => ({ action: "front", tabId: tabIdFrom(rest[0]) }),
   read: (rest) => ({ action: "read", tabId: tabIdFrom(rest[0]) }),
   text: (rest) => ({ action: "text", tabId: tabIdFrom(rest[0]) }),
   tree: (rest) => ({
@@ -457,7 +458,7 @@ const commandsWithoutGroup = new Set(["ping", "groups", "detach-all", "close", "
 
 // Onde cada comando lê o tabId. O --tab entra nessa posição e os argumentos seguintes andam uma casa.
 const tabIdPositions = {
-  ...positionedAt(0, ["back", "forward", "read", "text", "tree", "toasts", "login", "wait-for-network", "console", "attach", "detach", "close", "record-start"]),
+  ...positionedAt(0, ["back", "forward", "front", "read", "text", "tree", "toasts", "login", "wait-for-network", "console", "attach", "detach", "close", "record-start"]),
   ...positionedAt(1, ["open", "navigate", "find", "click", "hover", "type", "key", "wait", "screenshot", "screenshot-full", "network", "response-body", "batch", "js", "record-stop"]),
   ...positionedAt(2, ["drag", "fill", "form-input", "upload", "zoom", "select"])
 };

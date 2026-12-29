@@ -760,3 +760,24 @@ test("ref numbers keep growing when Chrome restarts the extension", async () => 
   assert.equal(after.refForNode(after.resetAxRefs(7, "pagina"), 101), "ref_3");
   assert.equal(after.refForNode(after.resetAxRefs(8, "outra"), 101), "ref_1");
 });
+
+test("front shows the tab to the person, even in a minimized window and a collapsed group", async () => {
+  const updates = [];
+  const { chrome, handle } = loadBackground({ getTab: async (id) => ({ id, windowId: 4, groupId: 9, url: "https://loja.test/" }) });
+  chrome.tabs.update = async (id, change) => { updates.push(["tab", id, { ...change }]); };
+  chrome.tabGroups.update = async (id, change) => { updates.push(["group", id, { ...change }]); };
+  chrome.windows = { get: async () => ({ state: "minimized" }), update: async (id, change) => { updates.push(["window", id, { ...change }]); } };
+  const result = await handle({ action: "front", tabId: 7 }, {});
+  assert.deepEqual({ ...result }, { ok: true, tabId: 7, windowId: 4 });
+  assert.deepEqual(updates, [["group", 9, { collapsed: false }], ["tab", 7, { active: true }], ["window", 4, { state: "normal" }], ["window", 4, { focused: true }]]);
+});
+
+test("front answers no-tab for a closed tab, and no other command takes the screen", async () => {
+  const updates = [];
+  const { chrome, handle } = loadBackground({ getTab: async (id) => { if (id === 8) throw new Error("closed"); return { id, windowId: 4, url: "https://loja.test/" }; } });
+  chrome.windows = { get: async () => ({ state: "normal" }), update: async () => { updates.push("window"); } };
+  chrome.tabs.update = async () => { updates.push("tab"); };
+  assert.equal((await handle({ action: "front", tabId: 8 }, {})).error, "no-tab");
+  await handle({ action: "attach", tabId: 7, focus: true }, {});
+  assert.deepEqual(updates, []);
+});
